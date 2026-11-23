@@ -68,6 +68,27 @@ def test_float_error_does_not_lose_a_lot(tmp_path):
     assert d["shares"] == 10000
 
 
+def test_risk_per_share_not_rounded_before_sizing(tmp_path):
+    # 每股风险 0.00104：先四舍五入成 0.001 再算会得到 100000 股、实际亏损 104 元，超出 100 元风险预算
+    d = _data(tmp_path, "--capital", "100000", "--risk-pct", "0.1", "--entry", "1", "--stop", "0.99896")
+    assert d["shares"] == 96100 and d["risk_per_share"] == 0.00104 and d["capped_by"] is None
+    assert d["shares"] * (1 - 0.99896) <= d["risk_budget"] == 100.0 and d["max_loss"] == 99.94
+
+
+@pytest.mark.parametrize("entry,stop,risk_pct", [("1", "0.99896", "0.1"), ("10.3", "9.8", "1"), ("3.33", "3.17", "0.7"),
+                                                 ("12.34", "11.111", "2"), ("7.77", "7.769", "0.05")])
+def test_max_loss_within_budget(tmp_path, entry, stop, risk_pct):
+    d = _data(tmp_path, "--capital", "100000", "--risk-pct", risk_pct, "--entry", entry, "--stop", stop)
+    exact = d["shares"] * (float(entry) - float(stop))
+    assert exact <= d["risk_budget"] + 1e-6 and d["max_loss"] == round(exact, 2)
+    assert (d["shares"] + 100) * (float(entry) - float(stop)) > d["risk_budget"] or d["capped_by"]
+
+
+def test_tiny_risk_is_valid(tmp_path):
+    d = _data(tmp_path, "--capital", "100000", "--entry", "10", "--stop", "9.99999")
+    assert (d["shares"], d["capped_by"], d["max_loss"]) == (10000, "capital", 0.1)
+
+
 def test_capped(tmp_path):
     base = ["--capital", "100000", "--risk-pct", "5", "--entry", "10", "--stop", "9.9"]
     d = _data(tmp_path / "a", *base)
@@ -101,7 +122,7 @@ def test_bad_inputs(tmp_path, capsys, args):
     assert "Traceback" not in captured.err and captured.out == ""
 
 
-@pytest.mark.parametrize("stop", ["10.5", "10", "9.99999"])
+@pytest.mark.parametrize("stop", ["10.5", "10", "10.00001"])
 def test_stop_not_below_entry(tmp_path, capsys, stop):
     assert ps.main(["--capital", "100000", "--entry", "10", "--stop", stop, "--output-dir", str(tmp_path)]) == 2
     err = capsys.readouterr().err

@@ -34,6 +34,10 @@ def test_parse_date():
     for bad in ["2026/11/20", "2026111", "20261320", "x"]:
         with pytest.raises(argparse.ArgumentTypeError):
             ac.parse_date(bad)
+    assert ac.parse_date("19900101") == date(1990, 1, 1) and ac.parse_date("20991231") == date(2099, 12, 31)
+    for far in ["00010101", "19891231", "21000101", "99991231"]:
+        with pytest.raises(argparse.ArgumentTypeError, match="超出支持的日期范围"):
+            ac.parse_date(far)
 
 
 def test_today_and_replay_dir(monkeypatch):
@@ -249,6 +253,48 @@ def test_fetch_live_retries(monkeypatch):
     with pytest.raises(ac.DataError, match=r"a_spot（stock_zh_a_spot_em）请求失败：ConnectionError: 断了"):
         ac.fetch("a_spot")
     assert sleeps == [1, 2]
+
+
+def test_fetch_live_rate_limit_not_retried(monkeypatch):
+    sleeps, calls = [], []
+    monkeypatch.setattr(ac.time, "sleep", sleeps.append)
+
+    class RateLimitError(Exception):
+        pass
+
+    class Push2RateLimitError(RateLimitError, ConnectionError):  # 与 akshare.utils.http 中的继承关系相同
+        pass
+
+    def banned(**kw):
+        calls.append(kw)
+        raise Push2RateLimitError("东方财富 push2 行情服务器断开了连接")
+
+    _fake_ak(monkeypatch, stock_zh_a_spot_em=banned)
+    with pytest.raises(ac.DataError, match="限流") as ei:
+        ac.fetch("a_spot")
+    assert len(calls) == 1 and sleeps == []
+    assert "Push2RateLimitError" in str(ei.value) and "push2 行情服务器断开了连接" in str(ei.value)
+
+
+def test_fetch_live_none_result_is_empty(monkeypatch):
+    sleeps, calls = [], []
+    monkeypatch.setattr(ac.time, "sleep", sleeps.append)
+
+    def no_data(**kw):
+        calls.append(kw)
+        data_json = {"result": None}  # 东方财富没有数据时的响应
+        return data_json["result"]["pages"]  # 与 akshare 的 stock_yysj_em 相同，报 TypeError
+
+    _fake_ak(monkeypatch, stock_yysj_em=no_data)
+    df = ac.fetch("report_schedule", key="20261231", date="20261231")
+    assert df.empty and len(calls) == 1 and sleeps == []
+
+    def bad_signature(**kw):
+        raise TypeError("stock_yysj_em() got an unexpected keyword argument 'date'")
+
+    _fake_ak(monkeypatch, stock_yysj_em=bad_signature)
+    with pytest.raises(ac.DataError, match="TypeError: stock_yysj_em"):
+        ac.fetch("report_schedule", key="20261231", date="20261231")
 
 
 def test_fetch_live_bad_return(monkeypatch):

@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 
+import pytest
 from conftest import DEMO, ROOT, csv_rows, load_script, read_only_json
 
 import ashare_common as ac
@@ -63,6 +64,17 @@ def test_empty_spot_exits_3(replay_copy, tmp_path, capsys):
     replay_copy(files={"a_spot.csv": header + "\n"})
     assert mb.main(["--output-dir", str(tmp_path / "out")]) == 3
     assert "数据源返回空数据" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("turnover,expected,shown", [("-", None, "成交额合计（亿元）：-"), ("0", 0.0, "成交额合计（亿元）：0.00"),
+                                                     ("123456789", 1.23, "成交额合计（亿元）：1.23")])
+def test_turnover_missing_is_null(replay_copy, tmp_path, capsys, turnover, expected, shown):
+    # 第二行成交额缺失，第三行停牌（不计入成交额）
+    replay_copy(files={"a_spot.csv": f"最新价,涨跌幅,成交额\n10,1,{turnover}\n10,-1,-\n,,5\n"})
+    out = tmp_path / "out"
+    assert mb.main(["--output-dir", str(out)]) == 0
+    assert shown in capsys.readouterr().out
+    assert read_only_json(out, PREFIX)["data"]["turnover_yi"] == expected
 
 
 def test_cli_exit_3_without_traceback(tmp_path):

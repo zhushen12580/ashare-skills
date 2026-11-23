@@ -120,6 +120,14 @@ def test_bad_code(demo, tmp_path, capsys):
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("day", ["00010101", "19891231", "99991231"])
+def test_date_out_of_range(demo, tmp_path, capsys, day):
+    assert _run("600519", day, tmp_path) == 2
+    err = capsys.readouterr().err
+    assert "超出支持的日期范围" in err and "Traceback" not in err
+    assert not list(tmp_path.iterdir())
+
+
 def test_weekend_date_uses_last_bar(demo, tmp_path, capsys):
     assert _run("600519", "20261122", tmp_path) == 0
     doc = read_only_json(tmp_path, PREFIX)

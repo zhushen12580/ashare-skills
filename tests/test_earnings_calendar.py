@@ -1,7 +1,10 @@
 import re
+import sys
+import types
 from collections import Counter
 from datetime import date
 
+import pandas as pd
 import pytest
 from conftest import DEMO, csv_rows, load_script, read_only_json
 
@@ -148,16 +151,51 @@ def test_schedule_missing_exit_3(replay_copy, tmp_path, capsys):
     assert not (tmp_path / "out").exists()
 
 
-def test_schedule_missing_in_november_hints(replay_copy, tmp_path, capsys):
-    # 年报预约公布之前，实时接口会直接报错而不是返回空表；演示数据没有 20261231 期，模拟这种情况
-    replay_copy()
+@pytest.mark.parametrize("fixtures", ["no-such-dir", None])
+def test_schedule_missing_in_november_exit_3(replay_copy, monkeypatch, tmp_path, capsys, fixtures):
+    # 回放文件缺失是数据错误，即使 11–12 月年报预约尚未公布，也不能当成「暂无预约数据」
+    if fixtures:
+        monkeypatch.setenv(ec.ac.FIXTURES_ENV, fixtures)
+    else:
+        replay_copy()  # 演示数据没有 20261231 期
+    assert ec.main(["--date", "20261123", "--output-dir", str(tmp_path / "out")]) == 3
+    err = capsys.readouterr().err
+    assert "数据获取失败" in err and "report_schedule__20261231.csv" in err and "Traceback" not in err
+    assert not (tmp_path / "out").exists()
+
+
+def _null_result(**kw):
+    data_json = {"result": None}  # 东方财富没有数据时的响应
+    return data_json["result"]["pages"]  # 与 akshare 的 stock_yysj_em 相同，报 TypeError
+
+
+def _fake_ak(monkeypatch, schedule):
+    monkeypatch.setattr(ec.ac.time, "sleep", lambda s: None)
+    forecast = lambda **kw: pd.read_csv(FORECAST, dtype=str)  # noqa: E731
+    monkeypatch.setitem(sys.modules, "akshare", types.SimpleNamespace(stock_yysj_em=schedule, stock_yjyg_em=forecast))
+
+
+def test_live_unpublished_schedule_hints(monkeypatch, tmp_path, capsys):
+    # 年报预约公布之前，东方财富返回 result 为 null，akshare 报 TypeError；这是确认的「暂无数据」
+    _fake_ak(monkeypatch, _null_result)
     out = tmp_path / "out"
-    assert ec.main(["--date", "20261120", "--output-dir", str(out)]) == 0
+    assert ec.main(["--date", "20261123", "--output-dir", str(out)]) == 0
     md = capsys.readouterr().out
     doc = read_only_json(out, PREFIX)
-    assert doc["data"]["period"] == "20261231" and doc["data"]["by_day"] == [] and doc["data"]["forecasts"] is None
-    assert any("12 月下旬" in w and "report_schedule__20261231.csv" in w for w in doc["warnings"])
+    assert doc["data"]["period"] == "20261231" and doc["data"]["by_day"] == [] and doc["data"]["forecasts"]
+    assert any("暂无预约数据" in w and "12 月下旬" in w for w in doc["warnings"])
     assert "12 月下旬" in md and "（无数据）" in _section(md, "按日披露数量")
+
+
+def test_live_request_failure_in_november_exit_3(monkeypatch, tmp_path, capsys):
+    def down(**kw):
+        raise ConnectionError("连接被重置")
+
+    _fake_ak(monkeypatch, down)
+    assert ec.main(["--date", "20261123", "--output-dir", str(tmp_path / "out")]) == 3
+    err = capsys.readouterr().err
+    assert "report_schedule（stock_yysj_em）请求失败：ConnectionError" in err and "Traceback" not in err
+    assert not (tmp_path / "out").exists()
 
 
 def test_bad_period(demo, tmp_path, capsys):

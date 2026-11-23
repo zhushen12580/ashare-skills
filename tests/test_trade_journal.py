@@ -45,11 +45,14 @@ def test_story_report(tmp_path, capsys):
     s = d["summary"]
     assert (s["trades"], s["total_pnl"], s["win_rate"], s["payoff_ratio"], s["max_loss"]) == (2, 725.0, 50.0, 3.79, -260.0)
     assert (s["wins"], s["losses"], s["avg_win"], s["avg_loss"]) == (1, 1, 985.0, -260.0)
+    assert s["currency"] == "CNY" and d["by_currency"] == [{"currency": "CNY", **{k: v for k, v in s.items()
+                                                                                  if k != "currency"}}]
     assert [c["pnl"] for c in d["closed"]] == [985.0, -260.0]
-    assert d["closed"][0] == {"date": "2026-11-10", "code": "000001", "qty": 1000, "cost": 10005.0,
+    assert d["closed"][0] == {"date": "2026-11-10", "code": "000001", "currency": "CNY", "qty": 1000, "cost": 10005.0,
                               "proceeds": 10990.0, "pnl": 985.0, "pnl_pct": 9.85}
-    assert d["by_code"] == [{"code": "000001", "trades": 1, "pnl": 985.0}, {"code": "600000", "trades": 1, "pnl": -260.0}]
-    assert d["open_positions"] == [{"code": "600519", "qty": 100, "avg_cost": 1500.05}]
+    assert d["by_code"] == [{"code": "000001", "currency": "CNY", "trades": 1, "pnl": 985.0},
+                            {"code": "600000", "currency": "CNY", "trades": 1, "pnl": -260.0}]
+    assert d["open_positions"] == [{"code": "600519", "currency": "CNY", "qty": 100, "avg_cost": 1500.05}]
 
 
 def test_add_prints_confirmation(tmp_path, capsys):
@@ -63,6 +66,51 @@ def test_add_normalizes_code_and_defaults(tmp_path, monkeypatch):
     assert _add(j, "--code", "sh600519", "--side", "buy", "--price", "1500", "--qty", "100", "--note", "a,\"b\"") == 0
     assert csv_rows(j) == [{"date": "2026-11-20", "code": "600519", "side": "buy", "price": "1500.0", "qty": "100",
                             "fee": "0.0", "note": "a,\"b\""}]
+
+
+@pytest.mark.parametrize("note", ["=1+1", "+1", "-止损", "@SUM(A1)", "\t=1", "\r=1", "'=1", "'普通", "''", "普通 =1"])
+def test_note_formula_is_inert_and_round_trips(tmp_path, note):
+    j = tmp_path / "j.csv"
+    assert _add(j, *STORY[0], f"--note={note}") == 0  # 「-止损」要用 = 连写，否则 argparse 当成选项
+    stored = csv_rows(j)[0]["note"]
+    assert not stored.startswith(tj.FORMULA_PREFIXES)  # Excel 不会把它当公式
+    assert tj.load(j)[0]["note"] == note
+
+
+def test_note_from_old_journal_kept(tmp_path):
+    j = tmp_path / "j.csv"
+    j.write_text("date,code,side,price,qty,fee,note\n2026-11-02,000001,buy,10,100,0,'引号开头\n", encoding="utf-8-sig")
+    assert tj.load(j)[0]["note"] == "'引号开头"
+
+
+def test_mixed_currencies_not_summed(tmp_path, capsys):
+    j = tmp_path / "j.csv"
+    for code in ("00700", "600519"):
+        assert _add(j, "--date", "2026-11-23", "--code", code, "--side", "buy", "--price", "10", "--qty", "100") == 0
+        assert _add(j, "--date", "2026-11-23", "--code", code, "--side", "sell", "--price", "11", "--qty", "100") == 0
+    assert _add(j, "--date", "2026-11-23", "--code", "00700", "--side", "buy", "--price", "10", "--qty", "100") == 0
+    capsys.readouterr()
+    d = _report(j, tmp_path / "out")
+    s = d["summary"]
+    assert (s["trades"], s["wins"], s["win_rate"], s["currency"]) == (2, 2, 100.0, None)
+    assert s["total_pnl"] is None and s["avg_win"] is None and s["payoff_ratio"] is None
+    assert [(b["currency"], b["trades"], b["total_pnl"]) for b in d["by_currency"]] == [("CNY", 1, 100.0), ("HKD", 1, 100.0)]
+    assert [c["currency"] for c in d["closed"]] == ["HKD", "CNY"]
+    assert [(b["code"], b["currency"]) for b in d["by_code"]] == [("00700", "HKD"), ("600519", "CNY")]
+    assert d["open_positions"] == [{"code": "00700", "currency": "HKD", "qty": 100, "avg_cost": 10.0}]
+    md = capsys.readouterr().out
+    assert "200.00" not in md and "不做汇率换算" in md
+    assert "| 港元 | 1 | 100.00% | 100.00 港元 |" in md and "| 人民币元 | 1 | 100.00% | 100.00 元 |" in md
+
+
+def test_hk_only_labels_hkd(tmp_path, capsys):
+    j = tmp_path / "j.csv"
+    assert _add(j, "--date", "2026-11-23", "--code", "00700", "--side", "buy", "--price", "10", "--qty", "100") == 0
+    assert _add(j, "--date", "2026-11-23", "--code", "00700", "--side", "sell", "--price", "11", "--qty", "100") == 0
+    capsys.readouterr()
+    d = _report(j, tmp_path / "out")
+    assert (d["summary"]["currency"], d["summary"]["total_pnl"]) == ("HKD", 100.0)
+    assert "已实现盈亏合计：100.00 港元" in capsys.readouterr().out
 
 
 def test_oversell_rejected(tmp_path, capsys):
@@ -118,7 +166,7 @@ def test_fifo_partial(tmp_path):
         assert _add(j, "--code", "300750", *a) == 0
     closed, open_positions = tj.replay(tj.load(j))
     assert (closed[0]["cost"], closed[0]["proceeds"], closed[0]["pnl"]) == (1601.5, 1947.0, 345.5)
-    assert open_positions == [{"code": "300750", "qty": 50, "avg_cost": 12.01}]
+    assert open_positions == [{"code": "300750", "currency": "CNY", "qty": 50, "avg_cost": 12.01}]
 
 
 def test_report_date_filter(tmp_path):

@@ -99,3 +99,12 @@ def test_bad_args(demo, tmp_path, capsys, argv):
     assert ds.main([*argv, "--output-dir", str(tmp_path)]) == 2
     assert "Traceback" not in capsys.readouterr().err
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("flag", ["--min-yield", "--min-mv"])
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_non_finite_threshold_rejected(demo, tmp_path, capsys, flag, value):
+    assert ds.main(["--date", "20261120", f"{flag}={value}", "--output-dir", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert f"{flag} 必须是有限的数字" in err and "Traceback" not in err
+    assert not list(tmp_path.iterdir())

@@ -91,3 +91,16 @@ def test_exactly_ten_skills():
         "ashare-market-breadth", "ashare-sector-rotation", "ashare-connect-flow", "ashare-limit-up-review",
         "ashare-technical-analysis", "ashare-dividend-screener", "ashare-position-sizer", "ashare-trade-journal",
         "ashare-earnings-calendar", "ashare-etf-valuation"}
+
+
+def test_env_example_lists_replay_switch():
+    text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert re.search(rf"^{ac.FIXTURES_ENV}=$", text, re.M)  # 默认留空 = 实时模式
+
+
+def test_readmes():
+    zh = (ROOT / "README.zh-CN.md").read_text(encoding="utf-8")
+    assert all(f"\n## {h}\n" in zh for h in ("安装", "使用", "运行测试与参与开发", "数据来源与免责声明"))
+    assert "README.zh-CN.md" in (ROOT / "README.md").read_text(encoding="utf-8") and "README.md" in zh
+    for name in ("README.md", "README.zh-CN.md"):
+        assert (ROOT / name).read_text(encoding="utf-8").splitlines()[-1] == "Built with Claude Code & Codex", name
