@@ -6,6 +6,15 @@
 - 每个文件不超过 500 行，目录合计不超过 2 MB。编码 UTF-8，换行 `\n`。
 - 需要真实数据时，可由维护者用 `tools/record_fixtures.py` 联网录制；录制后测试中针对固定场景的断言（例如停牌家数、指定代码的数值）可能需要相应调整。
 
+## 联网录制（维护者用）
+
+- 需要能访问境内数据源，并已 `pip install akshare pandas`。录制内容由 `tools/record_fixtures.py` 的 `RECORDS` 定义，覆盖本目录的每一个 CSV，参数与各技能实时模式下的调用完全一致（日期类参数固定为 `DEMO_DATE = "20261120"`）。
+- 录制单个逻辑名：`python tools/record_fixtures.py --only a_spot`（`--only` 可重复）；全部录制：`python tools/record_fixtures.py`。先录到别处检查：`python tools/record_fixtures.py --out out/fx`。
+- 每个文件裁剪到 500 行：`trade_calendar`、`hsgt_hist`、`a_hist`、`hk_hist`、`index_pe`、`index_pb` 是按日期升序的序列，保留最后 500 行，其余保留前 500 行。编码 UTF-8，换行 `\n`，保留数据源原始的中文列名。
+- 某一项失败（网络、接口变更、空数据）时，不覆盖该文件，继续录制其余项，最后退出码为 3。
+- **默认输出目录就是本目录，会覆盖合成数据。** 录制后必须：运行 `python -m pytest -q`，逐一检查针对固定场景的断言（停牌家数、指定代码的数值、连板梯队等）并按真实数据调整；`python tools/make_demo_fixtures.py` 会重新生成合成数据，`tests/test_market_breadth.py::test_demo_fixtures_reproducible` 也会因此失败，需要一并处理；最后在本文件中更新录制时间、akshare 版本和裁剪方式。
+- 快照类接口（`a_spot`、`index_spot`、板块资金流、`hsgt_summary`）只能取到录制当天的数据，涨停池类接口只提供近期交易日，所以 `DEMO_DATE` 过久之后需要改成最近的交易日再录。
+
 ## 文件清单
 
 | 文件 | 逻辑名 / 对应 akshare 函数 | 内容 |
