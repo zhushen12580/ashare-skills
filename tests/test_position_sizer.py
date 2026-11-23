@@ -1,0 +1,132 @@
+import os
+import subprocess
+import sys
+
+import pytest
+from conftest import ROOT, load_script, read_only_json
+
+ps = load_script("ashare-position-sizer", "position_sizer")
+SCRIPT = ROOT / "skills" / "ashare-position-sizer" / "scripts" / "position_sizer.py"
+PREFIX = "ashare-position-sizer_"
+
+
+def _data(out, *args) -> dict:
+    assert ps.main([*args, "--output-dir", str(out)]) == 0
+    return read_only_json(out, PREFIX)["data"]
+
+
+def test_story_basic(tmp_path, capsys):
+    assert ps.main(["--capital", "100000", "--risk-pct", "1", "--entry", "10", "--stop", "9.5",
+                    "--output-dir", str(tmp_path)]) == 0
+    md = capsys.readouterr().out
+    for s in ["2000 股（20 手）", "20,000.00 元", "20.00%", "1,000.00 元", "10.50", "11.00", "11.50",
+              "T+1 与跌停限制下可能无法按止损价卖出，实际亏损可能大于计算值"]:
+        assert s in md
+    assert "建议买入" not in md and "回放模式" not in md
+    d = read_only_json(tmp_path, PREFIX)["data"]
+    assert (d["shares"], d["position_value"], d["position_pct"], d["max_loss"]) == (2000, 20000.0, 20.0, 1000.0)
+    assert d["targets"] == {"r1": 10.5, "r2": 11.0, "r3": 11.5}
+    assert d["capped_by"] is None and d["risk_budget"] == 1000.0 and d["risk_per_share"] == 0.5
+
+
+def test_star_market_333(tmp_path, capsys):
+    d = _data(tmp_path, "--capital", "100000", "--risk-pct", "1", "--entry", "50", "--stop", "47",
+              "--code", "688981")
+    assert d["shares"] == 333
+    assert (d["lot_rule"]["min"], d["lot_rule"]["step"]) == (200, 1)
+    md = capsys.readouterr().out
+    assert "333 股" in md and "手）" not in md
+    assert list(tmp_path.glob(f"{PREFIX}688981_*.json"))
+
+
+def test_lot_rules():
+    def ms(code, lot=None):
+        r = ps.lot_rule(code, lot)
+        return r["min"], r["step"]
+
+    assert ms("830799") == ms("920001") == ms("430047") == (100, 1)
+    assert ms("688981") == ms("689009") == (200, 1)
+    assert ms("600000") == ms(None) == ms("300750") == (100, 100)
+    assert ms("00700", 500) == (500, 500)
+    assert ps.lot_rule("00700", 500)["market"] == "HK"
+    with pytest.raises(ps.ac.UsageError, match="港股每手股数不统一，请用 --lot 指定"):
+        ps.lot_rule("00700", None)
+    with pytest.raises(ps.ac.UsageError):
+        ps.lot_rule("00700", 0)
+
+
+def test_below_min_lot_is_zero(tmp_path):
+    assert ps.main(["--capital", "10000", "--entry", "50", "--stop", "47", "--code", "688981",
+                    "--output-dir", str(tmp_path)]) == 0
+    doc = read_only_json(tmp_path, PREFIX)
+    assert doc["data"]["shares"] == 0 and doc["data"]["max_loss"] == 0
+    assert doc["warnings"]
+
+
+def test_float_error_does_not_lose_a_lot(tmp_path):
+    d = _data(tmp_path, "--capital", "100000", "--risk-pct", "1", "--entry", "1.3", "--stop", "1.2")
+    assert d["shares"] == 10000
+
+
+def test_capped(tmp_path):
+    base = ["--capital", "100000", "--risk-pct", "5", "--entry", "10", "--stop", "9.9"]
+    d = _data(tmp_path / "a", *base)
+    assert (d["shares"], d["capped_by"]) == (10000, "capital")
+    d = _data(tmp_path / "b", *base, "--max-position-pct", "10")
+    assert (d["shares"], d["capped_by"]) == (1000, "max_position_pct")
+
+
+def test_stop_pct(tmp_path):
+    d = _data(tmp_path, "--capital", "100000", "--entry", "10", "--stop-pct", "5")
+    assert d["stop"] == 9.5 and d["shares"] == 2000
+
+
+@pytest.mark.parametrize("args", [
+    ["--capital", "-1", "--entry", "10", "--stop", "9.5"],
+    ["--capital", "inf", "--entry", "10", "--stop", "9.5"],
+    ["--capital", "100000", "--entry", "nan", "--stop", "9.5"],
+    ["--capital", "100000", "--entry", "10", "--stop", "0"],
+    ["--capital", "100000", "--entry", "10", "--stop", "9.5", "--risk-pct", "0"],
+    ["--capital", "100000", "--entry", "10", "--stop", "9.5", "--risk-pct", "101"],
+    ["--capital", "100000", "--entry", "10", "--stop", "9.5", "--max-position-pct", "0"],
+    ["--capital", "100000", "--entry", "10", "--stop-pct", "100"],
+    ["--capital", "100000", "--entry", "10", "--stop-pct", "0"],
+    ["--capital", "100000", "--entry", "10", "--stop", "9.5", "--stop-pct", "5"],
+    ["--capital", "100000", "--entry", "10"],
+    ["--capital", "100000", "--entry", "10", "--stop", "9.5", "--code", "abc"],
+])
+def test_bad_inputs(tmp_path, capsys, args):
+    assert ps.main([*args, "--output-dir", str(tmp_path)]) == 2
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err and captured.out == ""
+
+
+@pytest.mark.parametrize("stop", ["10.5", "10", "9.99999"])
+def test_stop_not_below_entry(tmp_path, capsys, stop):
+    assert ps.main(["--capital", "100000", "--entry", "10", "--stop", stop, "--output-dir", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert "止损价必须低于买入价" in err and "Traceback" not in err
+
+
+def test_hk(tmp_path, capsys):
+    assert ps.main(["--capital", "100000", "--entry", "300", "--stop", "290", "--code", "00700",
+                    "--output-dir", str(tmp_path)]) == 2
+    assert "港股每手股数不统一" in capsys.readouterr().err
+    d = _data(tmp_path, "--capital", "100000", "--entry", "300", "--stop", "290", "--code", "00700", "--lot", "100")
+    assert d["shares"] > 0 and d["shares"] % 100 == 0
+    md = capsys.readouterr().out
+    assert "港元" in md and "300.000" in md and f"（{d['shares'] // 100} 手）" in md
+
+
+def test_runs_without_pandas_or_akshare(tmp_path):
+    code = ("import sys, runpy; sys.modules['pandas'] = None; sys.modules['akshare'] = None; "
+            f"sys.path.insert(0, r'{SCRIPT.parent}'); sys.argv = ['x', '--capital', '100000', '--entry', '10', "
+            f"'--stop', '9.5', '--output-dir', r'{tmp_path}']; runpy.run_path(r'{SCRIPT}', run_name='__main__')")
+    assert subprocess.run([sys.executable, "-c", code], capture_output=True).returncode == 0
+
+
+def test_cli_stdout_is_utf8_when_piped(tmp_path):
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+    r = subprocess.run([sys.executable, str(SCRIPT), "--capital", "100000", "--entry", "10", "--stop", "9.5",
+                        "--output-dir", str(tmp_path)], capture_output=True, env=env)
+    assert r.returncode == 0 and "计算股数" in r.stdout.decode("utf-8") and b"Traceback" not in r.stderr
