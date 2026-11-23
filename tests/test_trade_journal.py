@@ -1,0 +1,217 @@
+import os
+import subprocess
+import sys
+from datetime import date
+
+import pytest
+from conftest import ROOT, csv_rows, load_script, read_only_json
+
+tj = load_script("ashare-trade-journal", "trade_journal")
+SCRIPT = ROOT / "skills" / "ashare-trade-journal" / "scripts" / "trade_journal.py"
+PREFIX = "ashare-trade-journal_"
+
+STORY = [
+    ["--date", "2026-11-02", "--code", "000001", "--side", "buy", "--price", "10", "--qty", "1000", "--fee", "5"],
+    ["--date", "2026-11-03", "--code", "600000", "--side", "buy", "--price", "8", "--qty", "500", "--fee", "5"],
+    ["--date", "2026-11-10", "--code", "000001", "--side", "sell", "--price", "11", "--qty", "1000", "--fee", "10"],
+    ["--date", "2026-11-12", "--code", "600000", "--side", "sell", "--price", "7.5", "--qty", "500", "--fee", "5"],
+    ["--date", "2026-11-13", "--code", "600519", "--side", "buy", "--price", "1500", "--qty", "100", "--fee", "5"]]
+
+
+def _add(j, *args) -> int:
+    return tj.main(["add", "--journal", str(j), *args])
+
+
+def _story(j):
+    for a in STORY:
+        assert _add(j, *a) == 0
+
+
+def _report(j, out, *args) -> dict:
+    assert tj.main(["report", "--journal", str(j), "--output-dir", str(out), *args]) == 0
+    return read_only_json(out, PREFIX)["data"]
+
+
+def test_story_report(tmp_path, capsys):
+    j = tmp_path / "j.csv"
+    _story(j)
+    assert tj.main(["report", "--journal", str(j), "--output-dir", str(tmp_path)]) == 0
+    md = capsys.readouterr().out
+    for s in ["平仓笔数：2 笔", "已实现盈亏合计：725.00 元", "胜率：50.00%", "盈亏比：3.79", "最大单笔亏损：-260.00 元",
+              "1500.05"]:
+        assert s in md
+    assert "建议买入" not in md and "回放模式" not in md
+    d = read_only_json(tmp_path, PREFIX)["data"]
+    s = d["summary"]
+    assert (s["trades"], s["total_pnl"], s["win_rate"], s["payoff_ratio"], s["max_loss"]) == (2, 725.0, 50.0, 3.79, -260.0)
+    assert (s["wins"], s["losses"], s["avg_win"], s["avg_loss"]) == (1, 1, 985.0, -260.0)
+    assert [c["pnl"] for c in d["closed"]] == [985.0, -260.0]
+    assert d["closed"][0] == {"date": "2026-11-10", "code": "000001", "qty": 1000, "cost": 10005.0,
+                              "proceeds": 10990.0, "pnl": 985.0, "pnl_pct": 9.85}
+    assert d["by_code"] == [{"code": "000001", "trades": 1, "pnl": 985.0}, {"code": "600000", "trades": 1, "pnl": -260.0}]
+    assert d["open_positions"] == [{"code": "600519", "qty": 100, "avg_cost": 1500.05}]
+
+
+def test_add_prints_confirmation(tmp_path, capsys):
+    assert _add(tmp_path / "j.csv", *STORY[0]) == 0
+    assert capsys.readouterr().out.strip() == "已记录：2026-11-02 买入 000001 1000 股 @ 10.00，费用 5.00"
+
+
+def test_add_normalizes_code_and_defaults(tmp_path, monkeypatch):
+    monkeypatch.setattr(tj.ac, "today_cn", lambda: date(2026, 11, 20))
+    j = tmp_path / "j.csv"
+    assert _add(j, "--code", "sh600519", "--side", "buy", "--price", "1500", "--qty", "100", "--note", "a,\"b\"") == 0
+    assert csv_rows(j) == [{"date": "2026-11-20", "code": "600519", "side": "buy", "price": "1500.0", "qty": "100",
+                            "fee": "0.0", "note": "a,\"b\""}]
+
+
+def test_oversell_rejected(tmp_path, capsys):
+    j = tmp_path / "j.csv"
+    _story(j)
+    before = j.read_bytes()
+    assert _add(j, "--code", "000001", "--side", "sell", "--price", "12", "--qty", "100") == 2
+    err = capsys.readouterr().err
+    assert "卖出数量超过持仓" in err and "Traceback" not in err
+    assert j.read_bytes() == before and len(j.read_text(encoding="utf-8-sig").splitlines()) == 6
+
+
+def test_backdated_sell_rejected(tmp_path):
+    j = tmp_path / "j.csv"
+    assert _add(j, "--date", "2026-11-05", "--code", "000001", "--side", "buy", "--price", "10", "--qty", "100") == 0
+    assert _add(j, "--date", "2026-11-04", "--code", "000001", "--side", "sell", "--price", "10", "--qty", "100") == 2
+
+
+def test_same_day_buy_then_sell_ok(tmp_path):
+    j = tmp_path / "j.csv"
+    assert _add(j, "--date", "2026-11-05", "--code", "000001", "--side", "buy", "--price", "10", "--qty", "100") == 0
+    assert _add(j, "--date", "2026-11-05", "--code", "000001", "--side", "sell", "--price", "11", "--qty", "100") == 0
+
+
+def test_replay_message():
+    rows = [{"date": date(2026, 11, 5), "code": "000001", "side": "buy", "price": 10.0, "qty": 100, "fee": 0.0},
+            {"date": date(2026, 11, 6), "code": "000001", "side": "sell", "price": 10.0, "qty": 300, "fee": 0.0}]
+    with pytest.raises(tj.ac.UsageError, match="卖出数量超过持仓：000001 在 2026-11-06 持仓 100 股，卖出 300 股"):
+        tj.replay(rows)
+
+
+def test_csv_format(tmp_path):
+    j = tmp_path / "j.csv"
+    _story(j)
+    raw = j.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf") and raw.count(b"\xef\xbb\xbf") == 1
+    lines = raw.decode("utf-8-sig").splitlines()
+    assert lines[0] == "date,code,side,price,qty,fee,note" and len(lines) == 6
+
+
+def test_append_after_missing_final_newline(tmp_path):
+    j = tmp_path / "j.csv"
+    j.write_text("date,code,side,price,qty,fee,note\n2026-11-02,000001,buy,10,1000,5,", encoding="utf-8")
+    assert _add(j, *STORY[2]) == 0
+    assert [r["side"] for r in csv_rows(j)] == ["buy", "sell"]
+
+
+def test_fifo_partial(tmp_path):
+    j = tmp_path / "j.csv"
+    for a in [["--date", "2026-11-02", "--side", "buy", "--price", "10", "--qty", "100", "--fee", "1"],
+              ["--date", "2026-11-03", "--side", "buy", "--price", "12", "--qty", "100", "--fee", "1"],
+              ["--date", "2026-11-04", "--side", "sell", "--price", "13", "--qty", "150", "--fee", "3"]]:
+        assert _add(j, "--code", "300750", *a) == 0
+    closed, open_positions = tj.replay(tj.load(j))
+    assert (closed[0]["cost"], closed[0]["proceeds"], closed[0]["pnl"]) == (1601.5, 1947.0, 345.5)
+    assert open_positions == [{"code": "300750", "qty": 50, "avg_cost": 12.01}]
+
+
+def test_report_date_filter(tmp_path):
+    j = tmp_path / "j.csv"
+    _story(j)
+    d = _report(j, tmp_path / "a", "--start", "2026-11-11")
+    assert (d["summary"]["trades"], d["summary"]["total_pnl"]) == (1, -260.0)
+    assert [p["code"] for p in d["open_positions"]] == ["600519"]
+    d = _report(j, tmp_path / "b", "--end", "2026-11-10")
+    assert [c["code"] for c in d["closed"]] == ["000001"]
+    assert list((tmp_path / "b").glob(f"{PREFIX}20261110.json"))
+
+
+def test_report_bad_range(tmp_path, capsys):
+    j = tmp_path / "j.csv"
+    _story(j)
+    assert tj.main(["report", "--journal", str(j), "--start", "2026-11-12", "--end", "2026-11-11",
+                    "--output-dir", str(tmp_path)]) == 2
+
+
+def test_report_missing_journal(tmp_path, capsys):
+    assert tj.main(["report", "--journal", str(tmp_path / "nope.csv"), "--output-dir", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert "找不到交易日志" in err and "Traceback" not in err
+
+
+def test_empty_journal_report(tmp_path, capsys):
+    j = tmp_path / "j.csv"
+    j.write_text("date,code,side,price,qty,fee,note\n", encoding="utf-8-sig")
+    d = _report(j, tmp_path / "out")
+    assert d["summary"]["trades"] == 0
+    assert d["summary"]["win_rate"] is None and d["summary"]["payoff_ratio"] is None
+    assert d["closed"] == [] and d["open_positions"] == []
+    md = capsys.readouterr().out
+    assert "平仓笔数：0 笔" in md and "盈亏比：-" in md and "（无数据）" in md
+
+
+@pytest.mark.parametrize("text", [
+    "date,code,side,price,qty\n",
+    "",
+    "date,code,side,price,qty,fee,note\n2026/11/02,000001,buy,10,100,0,\n",
+    "date,code,side,price,qty,fee,note\n2026-11-02,000001,hold,10,100,0,\n",
+    "date,code,side,price,qty,fee,note\n2026-11-02,000001,buy,abc,100,0,\n",
+    "date,code,side,price,qty,fee,note\n2026-11-02,000001,buy,10,0,0,\n",
+    "date,code,side,price,qty,fee,note\n2026-11-02,000001,buy,10,100,-1,\n",
+    "date,code,side,price,qty,fee,note\n2026-11-02,000001,buy,10\n",
+])
+def test_bad_journal_file(tmp_path, capsys, text):
+    j = tmp_path / "j.csv"
+    j.write_text(text, encoding="utf-8")
+    assert tj.main(["report", "--journal", str(j), "--output-dir", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert "交易日志" in err and "Traceback" not in err
+
+
+def test_gbk_journal_rejected(tmp_path, capsys):
+    j = tmp_path / "j.csv"
+    j.write_bytes("date,code,side,price,qty,fee,note\n2026-11-02,000001,buy,10,100,0,备注\n".encode("gbk"))
+    assert tj.main(["report", "--journal", str(j), "--output-dir", str(tmp_path)]) == 2
+    assert "UTF-8" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("args", [
+    ["--qty", "0"], ["--qty", "1.5"], ["--price", "-1"], ["--price", "0"], ["--price", "nan"], ["--fee", "-1"],
+    ["--side", "hold"], ["--date", "2026/11/02"], ["--code", "abc"],
+])
+def test_add_validation(tmp_path, capsys, args):
+    base = {"--date": "2026-11-02", "--code": "000001", "--side": "buy", "--price": "10", "--qty": "100"}
+    base.update(dict(zip(args[::2], args[1::2])))
+    j = tmp_path / "j.csv"
+    assert _add(j, *[x for kv in base.items() for x in kv]) == 2
+    assert not j.exists() and "Traceback" not in capsys.readouterr().err
+
+
+def test_add_creates_parent_dir(tmp_path):
+    j = tmp_path / "sub" / "j.csv"
+    assert _add(j, *STORY[0]) == 0
+    assert j.is_file() and not list((tmp_path / "sub").glob("*.md"))
+
+
+def test_runs_without_pandas_or_akshare(tmp_path):
+    j = tmp_path / "j.csv"
+    code = ("import sys, runpy; sys.modules['pandas'] = None; sys.modules['akshare'] = None; "
+            f"sys.path.insert(0, r'{SCRIPT.parent}'); sys.argv = ['x', 'add', '--journal', r'{j}', '--code', '000001', "
+            f"'--side', 'buy', '--price', '10', '--qty', '100']; runpy.run_path(r'{SCRIPT}', run_name='__main__')")
+    assert subprocess.run([sys.executable, "-c", code], capture_output=True).returncode == 0
+    assert j.is_file()
+
+
+def test_cli_stdout_is_utf8_when_piped(tmp_path):
+    j = tmp_path / "j.csv"
+    _story(j)
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+    r = subprocess.run([sys.executable, str(SCRIPT), "report", "--journal", str(j), "--output-dir", str(tmp_path)],
+                       capture_output=True, env=env)
+    assert r.returncode == 0 and "平仓笔数" in r.stdout.decode("utf-8") and b"Traceback" not in r.stderr

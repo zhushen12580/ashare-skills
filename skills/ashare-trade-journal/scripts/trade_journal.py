@@ -1,0 +1,196 @@
+"""交易日志与绩效统计：记账、FIFO 撮合平仓、统计胜率和盈亏比（只用标准库）。"""
+
+import argparse
+import csv
+import math
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+import ashare_common as ac
+
+SKILL = "ashare-trade-journal"
+COLUMNS = ["date", "code", "side", "price", "qty", "fee", "note"]
+SIDES = {"buy": "买入", "sell": "卖出"}
+
+
+def _check(ok: bool, msg: str) -> None:
+    if not ok:
+        raise ac.UsageError(msg)
+
+
+def _validate(t: dict) -> dict:
+    _check(t["side"] in SIDES, f"买卖方向必须是 buy 或 sell：{t['side']}")
+    _check(math.isfinite(t["price"]) and t["price"] > 0, "价格必须为正数")
+    _check(t["qty"] > 0, "数量必须为正整数")
+    _check(math.isfinite(t["fee"]) and t["fee"] >= 0, "费用不能为负数")
+    return {**t, "code": ac.norm_code(t["code"])[0]}
+
+
+def load(path: Path) -> list[dict]:
+    path = Path(path)
+    if not path.is_file():
+        raise ac.UsageError(f"找不到交易日志：{path}")
+    rows = []
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f)
+            _check(reader.fieldnames == COLUMNS, f"交易日志表头应为 {','.join(COLUMNS)}：{path}")
+            for r in reader:
+                try:
+                    rows.append(_validate({
+                        "date": ac.parse_date(r["date"]), "code": r["code"], "side": r["side"],
+                        "price": float(r["price"]), "qty": int(r["qty"]), "fee": float(r["fee"] or 0),
+                        "note": r["note"] or ""}))
+                except (TypeError, ValueError, argparse.ArgumentTypeError, ac.UsageError) as e:
+                    raise ac.UsageError(f"交易日志 {path} 第 {reader.line_num} 行无效：{e}") from e
+    except UnicodeDecodeError as e:
+        raise ac.UsageError(f"交易日志不是 UTF-8 编码（Excel 请另存为「CSV UTF-8」）：{path}") from e
+    except OSError as e:
+        raise ac.UsageError(f"无法读取交易日志 {path}：{e}") from e
+    return rows
+
+
+def replay(rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    lots = defaultdict(list)  # code → FIFO 买入批次 [剩余股数, 买入价, 每股费用]
+    closed = []
+    for t in sorted(rows, key=lambda r: r["date"]):  # 稳定排序：同日按文件顺序
+        code, qty = t["code"], t["qty"]
+        if t["side"] == "buy":
+            lots[code].append([qty, t["price"], t["fee"] / qty])
+            continue
+        held = sum(lot[0] for lot in lots[code])
+        _check(qty <= held, f"卖出数量超过持仓：{code} 在 {t['date']} 持仓 {held} 股，卖出 {qty} 股")
+        cost, left = 0.0, qty
+        while left:
+            lot = lots[code][0]
+            n = min(left, lot[0])
+            cost += n * lot[1] + n * lot[2]
+            lot[0] -= n
+            left -= n
+            if not lot[0]:
+                lots[code].pop(0)
+        proceeds = t["price"] * qty - t["fee"]
+        closed.append({"date": t["date"], "code": code, "qty": qty, "cost": round(cost, 2),
+                       "proceeds": round(proceeds, 2), "pnl": round(proceeds - cost, 2),
+                       "pnl_pct": ac.pct(proceeds - cost, cost)})
+    open_positions = []
+    for code, ls in sorted(lots.items()):
+        if qty := sum(n for n, _, _ in ls):
+            avg = sum(n * (p + f) for n, p, f in ls) / qty
+            open_positions.append({"code": code, "qty": qty, "avg_cost": round(avg, 2)})
+    return closed, open_positions
+
+
+def summarize(closed: list[dict]) -> dict:
+    pnls = [c["pnl"] for c in closed]
+    wins, losses = [x for x in pnls if x > 0], [x for x in pnls if x < 0]
+    avg_win = sum(wins) / len(wins) if wins else None
+    avg_loss = sum(losses) / len(losses) if losses else None
+    return {"trades": len(pnls), "wins": len(wins), "losses": len(losses), "win_rate": ac.pct(len(wins), len(pnls)),
+            "total_pnl": round(sum(pnls), 2), "avg_win": None if avg_win is None else round(avg_win, 2),
+            "avg_loss": None if avg_loss is None else round(avg_loss, 2),
+            "payoff_ratio": round(avg_win / abs(avg_loss), 2) if wins and losses else None,
+            "max_loss": min(losses) if losses else None}
+
+
+def _by_code(closed: list[dict]) -> list[dict]:
+    acc = {}
+    for c in closed:
+        n, pnl = acc.get(c["code"], (0, 0.0))
+        acc[c["code"]] = (n + 1, pnl + c["pnl"])
+    return [{"code": k, "trades": n, "pnl": round(p, 2)} for k, (n, p) in sorted(acc.items())]
+
+
+def _money(x) -> str:
+    return "-" if x is None else f"{ac.fmt_num(x, comma=True)} 元"
+
+
+def _sections(d: dict, start, end) -> list[tuple[str, str]]:
+    s = d["summary"]
+    summary = [f"- 统计区间（按卖出日期）：{start or '最早'} 至 {end or '最新'}",
+               f"- 平仓笔数：{s['trades']} 笔", f"- 盈利笔数：{s['wins']} 笔；亏损笔数：{s['losses']} 笔",
+               f"- 已实现盈亏合计：{_money(s['total_pnl'])}", f"- 胜率：{ac.fmt_pct(s['win_rate'])}",
+               f"- 平均盈利：{_money(s['avg_win'])}；平均亏损：{_money(s['avg_loss'])}",
+               f"- 盈亏比：{ac.fmt_num(s['payoff_ratio'])}", f"- 最大单笔亏损：{_money(s['max_loss'])}"]
+    closed = [[c["date"], c["code"], c["qty"], ac.fmt_num(c["cost"], comma=True), ac.fmt_num(c["proceeds"], comma=True),
+               ac.fmt_num(c["pnl"], comma=True), ac.fmt_pct(c["pnl_pct"])] for c in d["closed"]]
+    by_code = [[b["code"], b["trades"], ac.fmt_num(b["pnl"], comma=True)] for b in d["by_code"]]
+    holdings = [[p["code"], p["qty"], ac.fmt_num(p["avg_cost"])] for p in d["open_positions"]]
+    return [
+        ("绩效汇总", "\n".join(summary)),
+        ("平仓明细", ac.md_table(["卖出日期", "代码", "股数", "成本（元）", "卖出净额（元）", "盈亏（元）", "盈亏率"], closed)),
+        ("按代码汇总", ac.md_table(["代码", "平仓笔数", "盈亏（元）"], by_code)),
+        ("当前持仓", ac.md_table(["代码", "持仓股数", "含费成本均价（元）"], holdings)
+         + "\n\n成本均价含买入费用；不接实时行情，不计算浮动盈亏。"),
+    ]
+
+
+def _append(path: Path, t: dict) -> None:
+    new = not path.exists()
+    try:
+        if new:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        lead = "" if new or path.read_bytes().endswith(b"\n") else "\r\n"  # 手工编辑后末行可能没有换行
+        # 新文件用 utf-8-sig 写 BOM；追加用 utf-8，不能写第二个 BOM
+        with open(path, "w" if new else "a", encoding="utf-8-sig" if new else "utf-8", newline="") as f:
+            f.write(lead)
+            w = csv.writer(f)
+            if new:
+                w.writerow(COLUMNS)
+            w.writerow([t[c] for c in COLUMNS])
+    except OSError as e:
+        raise ac.UsageError(f"无法写入交易日志 {path}：{e}") from e
+
+
+def _add(args) -> int:
+    t = _validate({"date": args.date or ac.today_cn(), "code": args.code, "side": args.side, "price": args.price,
+                   "qty": args.qty, "fee": args.fee, "note": args.note})
+    path = Path(args.journal)
+    replay([*(load(path) if path.exists() else []), t])  # 持仓为负时抛 UsageError，不写文件
+    _append(path, t)
+    nd = 3 if len(t["code"]) == 5 else 2  # 归一化后港股 5 位、A 股 6 位
+    print(f"已记录：{t['date']} {SIDES[t['side']]} {t['code']} {t['qty']} 股 @ {ac.fmt_num(t['price'], nd)}，"
+          f"费用 {ac.fmt_num(t['fee'])}")
+    return 0
+
+
+def _report(args) -> int:
+    _check(not (args.start and args.end and args.start > args.end), "--start 不能晚于 --end")
+    closed, open_positions = replay(load(Path(args.journal)))
+    closed = [c for c in closed
+              if (args.start is None or c["date"] >= args.start) and (args.end is None or c["date"] <= args.end)]
+    data = {"closed": closed, "summary": summarize(closed), "by_code": _by_code(closed),
+            "open_positions": open_positions}
+    ac.emit(SKILL, "交易日志与绩效统计", _sections(data, args.start, args.end), data,
+            as_of=args.end or ac.today_cn(), params=vars(args), output_dir=args.output_dir, offline=True)
+    return 0
+
+
+def _main(argv: list[str] | None) -> int:
+    p = argparse.ArgumentParser(description="交易日志与绩效统计（只用标准库）")
+    sub = p.add_subparsers(dest="command", required=True)
+    a = sub.add_parser("add", help="追加一笔交易")
+    a.add_argument("--journal", default="trade_journal.csv", help="交易日志 CSV 路径，默认 trade_journal.csv")
+    a.add_argument("--date", type=ac.parse_date, help="成交日期 YYYY-MM-DD，默认今天")
+    a.add_argument("--code", required=True, help="股票代码")
+    a.add_argument("--side", choices=["buy", "sell"], required=True, help="买卖方向")
+    a.add_argument("--price", type=float, required=True, help="成交价")
+    a.add_argument("--qty", type=int, required=True, help="成交股数（正整数）")
+    a.add_argument("--fee", type=float, default=0.0, help="费用合计（佣金、印花税等），默认 0")
+    a.add_argument("--note", default="", help="备注")
+    r = sub.add_parser("report", help="生成绩效报告")
+    r.add_argument("--journal", default="trade_journal.csv", help="交易日志 CSV 路径，默认 trade_journal.csv")
+    r.add_argument("--start", type=ac.parse_date, help="按卖出日期过滤的起始日")
+    r.add_argument("--end", type=ac.parse_date, help="按卖出日期过滤的截止日，同时作为报告日期")
+    r.add_argument("--output-dir", default="reports")
+    args = p.parse_args(argv)
+    return _add(args) if args.command == "add" else _report(args)
+
+
+def main(argv: list[str] | None = None) -> int:
+    return ac.run(_main, argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
