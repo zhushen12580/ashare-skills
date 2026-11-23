@@ -7,6 +7,7 @@
 import csv
 import random
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 DEMO = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "demo"
@@ -135,7 +136,126 @@ def build_market(out: Path) -> None:
     write_csv(out, "index_spot.csv", INDEX_COLUMNS, rows)
 
 
-BUILDERS = [build_market]
+# ---------- 交易日历：trade_calendar（tool_trade_date_hist_sina） ----------
+
+# 2025-10 至 2026 年的休市日：按往年惯例推定的近似值，不是交易所正式公告
+HOLIDAYS = ({date(2025, 10, d) for d in range(1, 9)} | {date(2026, 2, d) for d in range(16, 21)}
+            | {date(2026, 5, d) for d in range(1, 6)} | {date(2026, 10, d) for d in range(1, 9)}
+            | {date(2026, 1, 1), date(2026, 4, 6), date(2026, 6, 19), date(2026, 9, 25)})
+
+
+def trade_days(start: date, end: date) -> list[date]:
+    """[start, end] 内的工作日，去掉 HOLIDAYS。"""
+    days = (start + timedelta(n) for n in range((end - start).days + 1))
+    return [d for d in days if d.weekday() < 5 and d not in HOLIDAYS]
+
+
+def build_calendar(out: Path) -> None:
+    write_csv(out, "trade_calendar.csv", ["trade_date"],
+              [{"trade_date": d.isoformat()} for d in trade_days(date(2025, 9, 1), date(2026, 12, 31))])
+
+
+# ---------- 涨停复盘：stock_zt_pool_em / _zbgc_em / _dtgc_em / _previous_em，交易日 2026-11-20 ----------
+
+ZT_POOL_COLUMNS = ["序号", "代码", "名称", "涨跌幅", "最新价", "成交额", "流通市值", "总市值", "换手率", "封板资金",
+                   "首次封板时间", "最后封板时间", "炸板次数", "涨停统计", "连板数", "所属行业"]
+ZT_BROKEN_COLUMNS = ["序号", "代码", "名称", "涨跌幅", "最新价", "涨停价", "成交额", "流通市值", "总市值", "换手率",
+                     "涨速", "首次封板时间", "炸板次数", "涨停统计", "振幅", "所属行业"]
+ZT_DOWN_COLUMNS = ["序号", "代码", "名称", "涨跌幅", "最新价", "成交额", "流通市值", "总市值", "动态市盈率", "换手率",
+                   "封单资金", "最后封板时间", "板上成交额", "连续跌停", "开板次数", "所属行业"]
+ZT_PREVIOUS_COLUMNS = ["序号", "代码", "名称", "涨跌幅", "最新价", "涨停价", "成交额", "流通市值", "总市值", "换手率",
+                       "涨速", "振幅", "昨日封板时间", "昨日连板数", "涨停统计", "所属行业"]
+ZT_STREAKS = {5: 1, 4: 2, 3: 4, 2: 8, 1: 30}  # 连板数: 家数
+ZT_INDUSTRIES = {"半导体": 12, "汽车零部件": 9, "通信设备": 7, "软件开发": 6, "电力": 4, "化学制品": 3,
+                 "光伏设备": 2, "医疗器械": 2}
+OTHER_INDUSTRIES = ["银行", "证券", "白酒", "中药", "游戏", "消费电子", "煤炭开采", "房地产开发"]
+
+
+def _limit(code: str) -> int:
+    return 20 if code.startswith(("30", "68")) else 10  # 创业板 / 科创板 20%，主板 10%
+
+
+def _hms(rng: random.Random, after: int = 0) -> tuple[str, int]:
+    """交易时段内的随机时刻（HHMMSS），不早于 after 秒。"""
+    lo, hi = rng.choice([(9 * 3600 + 1500, 11 * 3600 + 1800), (13 * 3600, 14 * 3600 + 3420)])
+    t = max(after, rng.randint(lo, hi))
+    return f"{t // 3600:02d}{t // 60 % 60:02d}{t % 60:02d}", t
+
+
+def _zt_base(rng: random.Random, code: str, name: str, chg: float, price: float, industry: str) -> dict:
+    float_mv = rng.uniform(2e9, 8e10)
+    rate = rng.uniform(1, 25)
+    return {"代码": code, "名称": name, "涨跌幅": _f(chg), "最新价": _f(price), "成交额": round(float_mv * rate / 100),
+            "流通市值": round(float_mv), "总市值": round(float_mv * rng.uniform(1, 1.6)), "换手率": _f(rate),
+            "所属行业": industry}
+
+
+def build_limit_up(out: Path) -> None:
+    rng = random.Random(20261121)
+    taken = {r[0] for r in SPOT_FIXED}
+    main_board = rng.sample([c for c in (f"{i:06d}" for i in [*range(600001, 606000), *range(1, 3000)])
+                             if c not in taken], 89)
+    growth = rng.sample([f"{i:06d}" for i in [*range(300001, 301600), *range(688001, 689000)]], 12)
+    ladder_codes, first_codes = main_board[:15], main_board[15:37] + growth[:8]
+    rng.shuffle(first_codes)
+    industries = [i for i, n in ZT_INDUSTRIES.items() for _ in range(n)]
+    rng.shuffle(industries)
+
+    # 涨停池：连板（≥2 板）用主板代码，首板混有 20% 涨跌幅的创业板 / 科创板
+    pool, ladder = [], []
+    for n, (streak, industry) in enumerate(zip([s for s, k in ZT_STREAKS.items() for _ in range(k)], industries)):
+        code = ladder_codes.pop() if streak > 1 else first_codes.pop()
+        chg, price = _limit(code) - rng.uniform(0, 0.1), rng.uniform(3, 60)
+        first, t = _hms(rng)
+        opened = rng.choice([0, 0, 0, 1, 2])
+        row = {**_zt_base(rng, code, f"涨停演示{n + 1:02d}", chg, price, industry),
+               "封板资金": round(rng.uniform(2e7, 1.5e9)), "首次封板时间": first,
+               "最后封板时间": _hms(rng, t)[0] if opened else first, "炸板次数": opened,
+               "涨停统计": f"{streak}/{streak}", "连板数": streak}
+        pool.append(row)
+        if streak > 1:
+            ladder.append((row, streak))
+    rng.shuffle(pool)
+    write_csv(out, "zt_pool__20261120.csv", ZT_POOL_COLUMNS, [{"序号": n, **r} for n, r in enumerate(pool, 1)])
+
+    other_industries = list(ZT_INDUSTRIES) + OTHER_INDUSTRIES
+    broken = []
+    for n, code in enumerate(main_board[37:48] + growth[8:], 1):
+        chg, price = rng.uniform(-3, _limit(code) - 0.5), rng.uniform(3, 60)
+        broken.append({**_zt_base(rng, code, f"炸板演示{n:02d}", chg, price, rng.choice(other_industries)),
+                       "序号": n, "涨停价": _f(price / (1 + chg / 100) * (1 + _limit(code) / 100)),
+                       "涨速": _f(rng.uniform(-1, 1)), "首次封板时间": _hms(rng)[0], "炸板次数": rng.randint(1, 6),
+                       "涨停统计": "1/1", "振幅": _f(rng.uniform(5, 18))})
+    write_csv(out, "zt_broken__20261120.csv", ZT_BROKEN_COLUMNS, broken)
+
+    down = []
+    for n, code in enumerate(main_board[48:54], 1):
+        row = _zt_base(rng, code, f"跌停演示{n:02d}", -10 + rng.uniform(0, 0.1), rng.uniform(2, 30),
+                       rng.choice(other_industries))
+        down.append({**row, "序号": n, "动态市盈率": _f(rng.uniform(-60, 80)), "封单资金": round(rng.uniform(1e7, 5e8)),
+                     "最后封板时间": _hms(rng)[0], "板上成交额": round(row["成交额"] * rng.uniform(0.2, 0.8)),
+                     "连续跌停": rng.choice([1, 1, 1, 2, 3]), "开板次数": rng.choice([0, 0, 1, 2])})
+    write_csv(out, "zt_down__20261120.csv", ZT_DOWN_COLUMNS, down)
+
+    # 昨日涨停池：今日连板的 15 家（今日再次涨停）+ 35 家其他主板股（18 涨、2 平、15 跌）
+    previous = [{**{k: row[k] for k in ("代码", "名称", "涨跌幅", "最新价", "成交额", "流通市值", "总市值", "换手率",
+                                        "所属行业")},
+                 "涨停价": row["最新价"], "昨日连板数": streak - 1, "涨停统计": f"{streak - 1}/{streak - 1}"}
+                for row, streak in ladder]
+    changes = [rng.uniform(0.01, 9.9) for _ in range(18)] + [0.0] * 2 + [rng.uniform(-10, -0.01) for _ in range(15)]
+    for n, (code, chg) in enumerate(zip(main_board[54:], changes), 1):
+        price, streak = rng.uniform(3, 60), rng.choice([1, 1, 1, 2])
+        previous.append({**_zt_base(rng, code, f"昨涨演示{n:02d}", chg, price, rng.choice(other_industries)),
+                         "涨停价": _f(price / (1 + chg / 100) * 1.1), "昨日连板数": streak,
+                         "涨停统计": f"{streak}/{streak}"})
+    for row in previous:
+        row.update({"涨速": _f(rng.uniform(-1, 1)), "振幅": _f(rng.uniform(2, 15)), "昨日封板时间": _hms(rng)[0]})
+    rng.shuffle(previous)
+    write_csv(out, "zt_previous__20261120.csv", ZT_PREVIOUS_COLUMNS,
+              [{"序号": n, **r} for n, r in enumerate(previous, 1)])
+
+
+BUILDERS = [build_market, build_calendar, build_limit_up]
 
 
 def main(out: Path = DEMO) -> int:
