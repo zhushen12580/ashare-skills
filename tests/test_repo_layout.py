@@ -84,3 +84,10 @@ def test_common_copies_identical():
     src = (ROOT / "shared" / "ashare_common.py").read_bytes()
     for d in SKILL_DIRS:
         assert (d / "scripts" / "ashare_common.py").read_bytes() == src, d
+
+
+def test_exactly_ten_skills():
+    assert {p.name for p in (ROOT / "skills").iterdir() if p.is_dir()} == {
+        "ashare-market-breadth", "ashare-sector-rotation", "ashare-connect-flow", "ashare-limit-up-review",
+        "ashare-technical-analysis", "ashare-dividend-screener", "ashare-position-sizer", "ashare-trade-journal",
+        "ashare-earnings-calendar", "ashare-etf-valuation"}
