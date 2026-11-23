@@ -1,0 +1,236 @@
+"""ashare-skills 公共模块（唯一源文件，由 tools/sync_common.py 复制到各技能的 scripts/）。"""
+
+import argparse
+import io
+import json
+import math
+import os
+import re
+import sys
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+VERSION = "0.1.0"
+TZ_CN = timezone(timedelta(hours=8))
+DISCLAIMER = (
+    "本报告由开源脚本基于 AKShare 获取的公开免费数据自动生成，仅供学习与研究参考，不构成任何投资建议。"
+    "数据可能存在延迟、缺失或错误，请以交易所和上市公司公告为准。投资有风险，入市需谨慎。"
+)
+FIXTURES_ENV = "ASHARE_SKILLS_FIXTURES"
+REPLAY_NOTE = "回放模式：数据来自录制样本，非实时行情"
+DATA_SOURCE = "AKShare 公开数据（东方财富、新浪、乐咕乐股等）"
+
+
+class UsageError(Exception):
+    """用法或输入错误，退出码 2。"""
+
+
+class DataError(Exception):
+    """数据源错误，退出码 3。"""
+
+
+def today_cn() -> date:
+    return datetime.now(TZ_CN).date()
+
+
+def parse_date(s: str) -> date:
+    if re.fullmatch(r"\d{8}|\d{4}-\d{2}-\d{2}", s, re.A):
+        try:
+            return datetime.strptime(s.replace("-", ""), "%Y%m%d").date()
+        except ValueError:
+            pass
+    raise argparse.ArgumentTypeError(f"无效日期：{s}（格式为 YYYYMMDD 或 YYYY-MM-DD）")
+
+
+def replay_dir() -> Path | None:
+    d = os.environ.get(FIXTURES_ENV)
+    return Path(d) if d else None
+
+
+def norm_code(raw: str) -> tuple[str, str]:
+    s = raw.strip().upper()
+    if m := re.fullmatch(r"(?:SH|SZ|BJ)?(\d{6})(?:\.(?:SH|SZ|BJ))?", s, re.A):
+        return m[1], "A"
+    if m := re.fullmatch(r"(?:HK)?(\d{1,5})(?:\.HK)?", s, re.A):
+        return m[1].zfill(5), "HK"
+    raise UsageError(f"无法识别的代码：{raw}")
+
+
+def _na(x) -> bool:
+    return x is None or x != x
+
+
+def pct(num, den) -> float | None:
+    return None if num is None or not den else round(num / den * 100, 2)
+
+
+def fmt_num(x, nd: int = 2, comma: bool = False) -> str:
+    return "-" if _na(x) else f"{x:{',' if comma else ''}.{nd}f}"
+
+
+def fmt_pct(x) -> str:
+    return "-" if _na(x) else f"{fmt_num(x)}%"
+
+
+def fmt_yi(yuan) -> str:
+    return "-" if _na(yuan) else fmt_num(yuan / 1e8)
+
+
+def md_table(headers: list[str], rows: list[list]) -> str:
+    if not rows:
+        return "（无数据）"
+
+    def line(cells) -> str:
+        return "| " + " | ".join("-" if _na(v) else " ".join(str(v).replace("|", "\\|").splitlines())
+                                 for v in cells) + " |"
+
+    return "\n".join([line(headers), line(["---"] * len(headers)), *(line(r) for r in rows)])
+
+
+def _clean(o):
+    if isinstance(o, dict):
+        return {k: _clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_clean(v) for v in o]
+    if o is None or isinstance(o, (str, bool, int)):
+        return o
+    if o != o:  # NaN、NaT
+        return None
+    if isinstance(o, float):
+        return float(o) if math.isfinite(o) else None
+    if isinstance(o, date):  # 含 datetime、pd.Timestamp
+        return o.isoformat()
+    if hasattr(o, "item"):  # numpy 标量
+        return _clean(o.item())
+    return str(o)  # Path 等
+
+
+def emit(skill: str, title: str, sections: list[tuple[str, str]], data: dict, *, as_of: date, params: dict,
+         output_dir, key: str | None = None, warnings=(), offline: bool = False) -> tuple[Path, Path]:
+    now = datetime.now(TZ_CN)
+    warns = ([] if offline or not replay_dir() else [REPLAY_NOTE]) + list(warnings)
+    source = "用户输入，离线计算" if offline else DATA_SOURCE
+    parts = [f"# {title}（{as_of:%Y-%m-%d}）", f"数据来源：{source}｜生成时间：{now:%Y-%m-%d %H:%M:%S}（UTC+8）"]
+    if warns:
+        parts.append("\n".join(f"> 提示：{w}" for w in warns))
+    parts += [f"## {h}\n\n{body}" for h, body in sections]
+    parts.append(f"## 免责声明\n\n{DISCLAIMER}")
+    md = "\n\n".join(parts) + "\n"
+    doc = {"skill": skill, "version": VERSION, "generated_at": now.isoformat(timespec="seconds"),
+           "as_of": as_of, "params": params, "data": data, "warnings": warns, "disclaimer": DISCLAIMER}
+    text = json.dumps(_clean(doc), ensure_ascii=False, indent=2, allow_nan=False)
+
+    out = Path(output_dir)
+    stem = f"{skill}_{key}_{as_of:%Y%m%d}" if key else f"{skill}_{as_of:%Y%m%d}"
+    md_path, js_path = out / f"{stem}.md", out / f"{stem}.json"
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(md, encoding="utf-8")
+        js_path.write_text(text + "\n", encoding="utf-8")
+    except OSError as e:
+        raise UsageError(f"无法写入输出目录 {output_dir}：{e}") from e
+    print(md, end="")
+    print(f"已保存：{md_path}", file=sys.stderr)
+    print(f"已保存：{js_path}", file=sys.stderr)
+    return md_path, js_path
+
+
+def run(main_fn, argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+    try:
+        rc = main_fn(argv)
+    except UsageError as e:
+        print(f"错误：{e}", file=sys.stderr)
+        return 2
+    except DataError as e:
+        print(f"数据获取失败：{e}", file=sys.stderr)
+        return 3
+    except ImportError as e:
+        print(f"缺少依赖 {e.name or e}，请运行 pip install akshare pandas", file=sys.stderr)
+        return 4
+    except SystemExit as e:
+        return e.code or 0
+    return 0 if rc is None else rc
+
+
+# 以下函数需要 pandas，在函数内延迟导入；akshare 只在实时模式导入
+ALIASES = {
+    "trade_calendar": ["calendar_trade_date_hist_sina", "tool_trade_date_hist_sina"],
+    "a_spot": ["stock_zh_a_spot_em"], "index_spot": ["stock_zh_index_spot_em"],
+    "sector_flow_rank": ["stock_fund_flow_sector_rank_em", "stock_sector_fund_flow_rank"],
+    "hsgt_hist": ["stock_hsgt_hist_em"], "hsgt_summary": ["stock_hsgt_fund_flow_summary_em"],
+    "zt_pool": ["stock_zt_pool_em"], "zt_broken": ["stock_zt_pool_zbgc_em"],
+    "zt_down": ["stock_zt_pool_dtgc_em"], "zt_previous": ["stock_zt_pool_previous_em"],
+    "a_hist": ["stock_zh_a_hist_em", "stock_zh_a_hist"], "hk_hist": ["stock_hk_hist_em", "stock_hk_hist"],
+    "dividend_plan": ["stock_fhps_em"], "report_schedule": ["stock_yysj_em"],
+    "earnings_forecast": ["stock_yjyg_em"], "index_pe": ["stock_index_pe_lg"], "index_pb": ["stock_index_pb_lg"],
+}
+DEFAULT_KWARGS = {"index_spot": {"symbol": "沪深重要指数"}, "report_schedule": {"symbol": "沪深A股"}}
+
+
+def fetch(name: str, key: str | None = None, **kwargs):
+    import pandas as pd
+
+    if name not in ALIASES or (key is not None and not re.fullmatch(r"[A-Za-z0-9-]+", key)):
+        raise ValueError(f"fetch 参数错误：name={name!r}, key={key!r}")
+    if (d := replay_dir()) is not None:
+        path = d / (f"{name}__{key}.csv" if key else f"{name}.csv")
+        if not path.is_file():
+            raise DataError(f"回放文件不存在：{path}")
+        try:
+            return pd.read_csv(path, dtype=str, encoding="utf-8-sig")
+        except ValueError as e:  # 含 ParserError、EmptyDataError、UnicodeDecodeError
+            raise DataError(f"回放文件无法解析：{path}：{e}") from e
+
+    import akshare as ak
+
+    func_name = next((n for n in ALIASES[name] if hasattr(ak, n)), None)
+    if func_name is None:
+        raise DataError(f"akshare 中找不到 {name} 对应的函数（尝试过：{'、'.join(ALIASES[name])}），"
+                        "请升级：pip install -U akshare")
+    args = {**DEFAULT_KWARGS.get(name, {}), **kwargs}
+    for attempt in range(3):
+        try:
+            df = getattr(ak, func_name)(**args)
+            break
+        except Exception as e:
+            if attempt == 2:
+                raise DataError(f"{name}（{func_name}）请求失败：{type(e).__name__}: {e}") from e
+            time.sleep(attempt + 1)
+    if not isinstance(df, pd.DataFrame):
+        raise DataError(f"{name}（{func_name}）返回的不是表格：{type(df).__name__}")
+    if df.columns.empty:
+        return pd.DataFrame()
+    return pd.read_csv(io.StringIO(df.to_csv(index=False)), dtype=str)  # 与回放模式的类型保持一致
+
+
+def to_num(series):
+    import pandas as pd
+    return pd.to_numeric(series, errors="coerce")
+
+
+def to_date(series):
+    import pandas as pd
+    return pd.to_datetime(series, errors="coerce").dt.date
+
+
+def find_col(df, suffix: str) -> str:
+    if suffix in df.columns:
+        return suffix
+    col = next((c for c in df.columns if str(c).endswith(suffix)), None)
+    if col is None:
+        raise DataError(f"数据中找不到以「{suffix}」结尾的列，现有列：{'、'.join(map(str, df.columns))}")
+    return col
+
+
+def latest_trade_date(on_or_before: date) -> date:
+    df = fetch("trade_calendar")
+    days = [d for d in to_date(df[find_col(df, "trade_date")]) if not _na(d) and d <= on_or_before]
+    if not days:
+        raise DataError(f"交易日历中没有 {on_or_before} 及之前的交易日")
+    return max(days)

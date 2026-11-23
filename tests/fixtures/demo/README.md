@@ -17,3 +17,6 @@
 | `zt_broken__20261120.csv` | `zt_broken` / `stock_zt_pool_zbgc_em` | 15 行炸板池 |
 | `zt_down__20261120.csv` | `zt_down` / `stock_zt_pool_dtgc_em` | 6 行跌停池 |
 | `zt_previous__20261120.csv` | `zt_previous` / `stock_zt_pool_previous_em` | 50 行昨日涨停池：其中 15 行是今日连板（≥2 板）的股票（今日再次涨停，昨日连板数 = 今日连板数 − 1），另外 35 行为其他主板股；涨跌幅都在 [-10, 10] 内，33 行为正 |
+| `sector_flow_rank__industry-today.csv` / `__concept-today.csv` | `sector_flow_rank` / `stock_sector_fund_flow_rank`（indicator="今日"，sector_type="行业资金流" / "概念资金流"） | 各 40 个行业 / 概念板块的今日涨跌幅（%）与主力、超大单、大单、中单、小单净流入（净额单位为元），按今日主力净流入降序。第 20 个名称（行业「工程机械」、概念「钠离子电池」）的今日主力净流入-净额为 `-`，且今日涨跌幅 6.50% 为全表最高 |
+| `sector_flow_rank__industry-5d.csv` / `__concept-5d.csv` | 同上（indicator="5日"） | 第 1–39 个名称加「五日独有板块」，列名前缀为 `5日` |
+| `sector_flow_rank__industry-10d.csv` / `__concept-10d.csv` | 同上（indicator="10日"） | 第 2–40 个名称加「十日独有板块」，列名前缀为 `10日`；10日涨跌幅由 5日涨跌幅与「前 5 日」涨跌幅复利合成。5日、10日两表的交集为 38 个板块 |

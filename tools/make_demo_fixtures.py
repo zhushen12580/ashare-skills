@@ -255,7 +255,61 @@ def build_limit_up(out: Path) -> None:
               [{"序号": n, **r} for n, r in enumerate(previous, 1)])
 
 
-BUILDERS = [build_market, build_calendar, build_limit_up]
+# ---------- 板块轮动：sector_flow_rank（stock_sector_fund_flow_rank），今日 / 5日 / 10日 ----------
+
+SECTOR_NAMES = {
+    "industry": ["银行", "证券", "保险", "半导体", "消费电子", "通信设备", "软件开发", "计算机设备", "光伏设备", "电池",
+                 "电力行业", "煤炭行业", "石油行业", "钢铁行业", "有色金属", "化学制品", "化学原料", "汽车整车",
+                 "汽车零部件", "工程机械", "专用设备", "通用设备", "电网设备", "航天航空", "船舶制造", "房地产开发",
+                 "工程建设", "水泥建材", "酿酒行业", "食品饮料", "家电行业", "纺织服装", "医疗器械", "化学制药", "中药",
+                 "生物制品", "医疗服务", "游戏", "文化传媒", "物流行业"],
+    "concept": ["人工智能", "机器人概念", "算力概念", "数据中心", "东数西算", "芯片概念", "存储芯片", "光刻机",
+                "第三代半导体", "华为概念", "鸿蒙概念", "信创", "数据要素", "云计算", "网络安全", "低空经济", "无人驾驶",
+                "新能源车", "固态电池", "钠离子电池", "储能", "氢能源", "光伏概念", "风能", "核电", "特高压",
+                "卫星互联网", "6G概念", "量子通信", "元宇宙", "虚拟现实", "短剧游戏", "创新药", "减肥药", "医疗美容",
+                "预制菜", "跨境电商", "一带一路", "国企改革", "中特估"],
+}
+SECTOR_FLOWS = ["主力", "超大单", "大单", "中单", "小单"]
+SECTOR_PERIODS = [("today", "今日", 1), ("5d", "5日", 5), ("10d", "10日", 10)]  # slug, 列名前缀, 成交额倍数
+SECTOR_NO_FLOW = 19  # 第 20 个名称：今日主力净流入-净额为 "-"，今日涨幅最大
+
+
+def _sector_row(rng: random.Random, p: str, name: str, chg: float, days: int) -> dict:
+    amount = rng.uniform(5e9, 8e10) * days
+    main = amount * rng.uniform(-8, 8) / 100
+    huge = main * rng.uniform(0.4, 0.8)
+    mid = -main * rng.uniform(0.3, 0.7)
+    flows = dict(zip(SECTOR_FLOWS, [main, huge, main - huge, mid, -main - mid]))
+    row = {"名称": name, f"{p}涨跌幅": _f(chg), f"{p}主力净流入最大股": f"演示股份{rng.randint(1, 300):03d}"}
+    for k, v in flows.items():
+        row.update({f"{p}{k}净流入-净额": round(v), f"{p}{k}净流入-净占比": _f(v / amount * 100)})
+    return row
+
+
+def build_sector(out: Path) -> None:
+    rng = random.Random(20261122)
+    for kind, names in SECTOR_NAMES.items():
+        # 近 5 日涨跌幅 r5、再往前 5 日涨跌幅 prior；10日涨跌幅按两段复利合成
+        r5 = {n: rng.uniform(-8, 10) for n in [*names, "五日独有板块", "十日独有板块"]}
+        prior = {n: rng.uniform(-8, 8) for n in r5}
+        changes = {  # 5日表为第 1-39 个名称 + 五日独有板块，10日表为第 2-40 个 + 十日独有板块
+            "today": {n: 6.5 if i == SECTOR_NO_FLOW else rng.uniform(-4, 4) for i, n in enumerate(names)},
+            "5d": {n: r5[n] for n in [*names[:39], "五日独有板块"]},
+            "10d": {n: ((1 + r5[n] / 100) * (1 + prior[n] / 100) - 1) * 100 for n in [*names[1:], "十日独有板块"]},
+        }
+        for slug, p, days in SECTOR_PERIODS:
+            rows = [_sector_row(rng, p, n, chg, days) for n, chg in changes[slug].items()]
+            if slug == "today":
+                rows[SECTOR_NO_FLOW][f"{p}主力净流入-净额"] = "-"
+            rows.sort(key=lambda r: r[f"{p}主力净流入-净额"] if r[f"{p}主力净流入-净额"] != "-" else -1e20,
+                      reverse=True)  # 数据源按主力净流入排序，缺失值在最后
+            columns = ["序号", "名称", f"{p}涨跌幅",
+                       *(f"{p}{k}净流入-{m}" for k in SECTOR_FLOWS for m in ("净额", "净占比")), f"{p}主力净流入最大股"]
+            write_csv(out, f"sector_flow_rank__{kind}-{slug}.csv", columns,
+                      [{"序号": n, **r} for n, r in enumerate(rows, 1)])
+
+
+BUILDERS = [build_market, build_calendar, build_limit_up, build_sector]
 
 
 def main(out: Path = DEMO) -> int:
