@@ -1,0 +1,18 @@
+{
+  "name": "ashare-skills",
+  "owner": {
+    "name": "zhushen12580"
+  },
+  "metadata": {
+    "description": "A 股 / 港股分析技能包：收盘复盘、板块轮动、资金流向、技术面、股息筛选、估值分位、仓位与交易日志，免费 AKShare 数据，无需 API key",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "ashare-skills",
+      "source": "./",
+      "description": "A 股 / 港股分析技能包：收盘复盘、板块轮动、资金流向、技术面、股息筛选、估值分位、仓位与交易日志，免费 AKShare 数据，无需 API key",
+      "version": "0.1.0"
+    }
+  ]
+}

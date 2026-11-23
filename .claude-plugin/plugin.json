@@ -1,0 +1,12 @@
+{
+  "name": "ashare-skills",
+  "version": "0.1.0",
+  "description": "A 股 / 港股分析技能包：收盘复盘、板块轮动、资金流向、技术面、股息筛选、估值分位、仓位与交易日志，免费 AKShare 数据，无需 API key",
+  "author": {
+    "name": "zhushen12580"
+  },
+  "license": "MIT",
+  "keywords": ["a-share", "akshare", "stock", "claude-code", "skills"],
+  "homepage": "https://github.com/zhushen12580/ashare-skills",
+  "repository": "https://github.com/zhushen12580/ashare-skills"
+}
