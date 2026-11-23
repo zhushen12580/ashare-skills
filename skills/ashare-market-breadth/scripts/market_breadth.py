@@ -29,7 +29,7 @@ def breadth(df) -> dict:
     c = chg[active]
     up, down, flat = int((c > 0).sum()), int((c < 0).sum()), int((c == 0).sum())
     counts = c.map(bucket).value_counts()
-    turnover = ac.to_num(df[ac.find_col(df, "成交额")])[active].sum()
+    turnover = ac.to_num(df[ac.find_col(df, "成交额")])[active].sum(min_count=1)  # 全部缺失时为 NaN，输出 null
     return {"total": len(df), "up": up, "down": down, "flat": flat, "suspended": int((~active).sum()),
             "up_ratio": ac.pct(up, up + down + flat), "median_change": round(c.median(), 2),
             "mean_change": round(c.mean(), 2), "turnover_yi": round(turnover / 1e8, 2),

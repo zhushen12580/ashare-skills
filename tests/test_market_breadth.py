@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import sys
+import types
 
 import pytest
 from conftest import DEMO, ROOT, csv_rows, load_script, read_only_json
@@ -75,6 +76,24 @@ def test_turnover_missing_is_null(replay_copy, tmp_path, capsys, turnover, expec
     assert mb.main(["--output-dir", str(out)]) == 0
     assert shown in capsys.readouterr().out
     assert read_only_json(out, PREFIX)["data"]["turnover_yi"] == expected
+
+
+def test_live_rate_limit_exit_3(monkeypatch, tmp_path, capsys):
+    # 联网验收时东方财富 push2 限流（akshare 的 Push2RateLimitError）：退出码 3，中文诊断，不打印堆栈
+    class RateLimitError(Exception):
+        pass
+
+    class Push2RateLimitError(RateLimitError, ConnectionError):  # 与 akshare.utils.http 中的继承关系相同
+        pass
+
+    def banned(**kw):
+        raise Push2RateLimitError("东方财富 push2 行情服务器断开了连接")
+
+    monkeypatch.setitem(sys.modules, "akshare", types.SimpleNamespace(stock_zh_a_spot_em=banned))
+    assert mb.main(["--output-dir", str(tmp_path / "out")]) == 3
+    err = capsys.readouterr().err
+    assert "数据获取失败：a_spot（stock_zh_a_spot_em）被数据源限流" in err and "Traceback" not in err
+    assert not (tmp_path / "out").exists()
 
 
 def test_cli_exit_3_without_traceback(tmp_path):

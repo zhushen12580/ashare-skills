@@ -1,6 +1,7 @@
 """A 股股息率筛选：最近一期年报与中报的每股现金分红相加，除以最新价得到股息率，按条件过滤后排序。"""
 
 import argparse
+import math
 import sys
 from datetime import date
 
@@ -82,6 +83,9 @@ def _main(argv: list[str] | None) -> int:
     args = p.parse_args(argv)
     if args.top < 1:
         raise ac.UsageError("--top 必须为正整数")
+    for flag, v in (("--min-yield", args.min_yield), ("--min-mv", args.min_mv)):
+        if not math.isfinite(v):  # argparse 的 float 会接受 nan、inf
+            raise ac.UsageError(f"{flag} 必须是有限的数字：{v}")
 
     periods = report_periods(args.date or ac.today_cn())
     spot = ac.fetch("a_spot")

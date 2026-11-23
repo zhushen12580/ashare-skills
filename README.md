@@ -1,5 +1,7 @@
 # ashare-skills
 
+English | [简体中文](README.zh-CN.md)
+
 ashare-skills is a pack of 10 A-share / Hong Kong stock analysis skills for coding agents such as Claude Code and Codex. Each skill is a directory with a `SKILL.md` (when to use it, how to run it, how to read the result) and a Python script. The scripts pull free data through [AKShare](https://github.com/akfamily/akshare), so no API key or paid account is needed, and every run prints a Chinese Markdown report and saves the same report plus a structured JSON file. All numbers are computed by the scripts; the agent only picks the skill, builds the arguments and explains the output. A-share rules are built in: price limits, T+1, the 200-share minimum on the STAR Market, the Beijing Stock Exchange, and the northbound disclosure change of 2024-08-19.
 
 | Skill | What it does | Network |
@@ -47,11 +49,12 @@ To preview the skills from a local clone without installing anything:
 npx skills add . --list
 ```
 
-**Manual copy.** Copy any single `skills/<name>` directory into your project's `.claude/skills/` (or `~/.claude/skills/` for all projects). Each skill directory is self-contained and ships its own copy of `ashare_common.py`, so one skill works without the others.
+**Manual copy.** Copy any single `skills/<name>` directory into your project's `.claude/skills/` (or `~/.claude/skills/` for all projects). Each skill directory is self-contained and ships its own copy of `ashare_common.py`, so one skill works without the others. From the root of your clone, set `$projectPath` to your own project and run:
 
 ```powershell
-New-Item -ItemType Directory -Force <your-project>/.claude/skills
-Copy-Item -Recurse skills/ashare-technical-analysis <your-project>/.claude/skills/
+$projectPath = "D:\code\my-project"
+New-Item -ItemType Directory -Force "$projectPath\.claude\skills"
+Copy-Item -Recurse -Force "skills\ashare-technical-analysis" "$projectPath\.claude\skills\"
 ```
 
 ## Usage
@@ -92,6 +95,8 @@ unset ASHARE_SKILLS_FIXTURES
 
 Market breadth is a live snapshot with no history, so its report is dated the day you run it, even in replay mode.
 
+[`.env.example`](.env.example) documents this switch. It is the only environment variable; no API key is needed. The scripts do not read `.env` files, so set the variable in your shell as shown above.
+
 ### Offline skills
 
 Position size for 100,000 yuan of capital, 1% risk, entry 10 and stop 9.5 (result: 2000 shares, 20 lots):
@@ -107,7 +112,7 @@ python skills/ashare-trade-journal/scripts/trade_journal.py add --journal out/j.
 python skills/ashare-trade-journal/scripts/trade_journal.py report --journal out/j.csv --output-dir out
 ```
 
-Without `--journal`, the journal is `trade_journal.csv` in the current directory. It is written as UTF-8 with BOM so Excel opens it directly.
+Without `--journal`, the journal is `trade_journal.csv` in the current directory. It is written as UTF-8 with BOM so Excel opens it directly. When one journal holds both A-shares and HK stocks, money figures are reported per currency (CNY / HKD) with no FX conversion.
 
 ### Output contract
 
@@ -121,7 +126,7 @@ Without `--journal`, the journal is `trade_journal.csv` in the current directory
 |---|---|
 | 0 | Success |
 | 2 | Usage or input error, such as an unknown stock code |
-| 3 | Data source error: network failure, AKShare API change, missing replay file, or empty data |
+| 3 | Data source error: network failure, rate limiting, AKShare API change, missing replay file, or empty data |
 | 4 | Missing dependency: run `pip install akshare pandas` |
 
 Errors are printed to stderr in Chinese, without a Python traceback.
@@ -137,9 +142,9 @@ python -m ruff check .
 ```
 
 - `python -m pytest` runs fully offline on the demo fixtures. The online smoke tests are deselected by default.
-- `python -m pytest -m online` is optional. It needs network access and makes one real request per networked skill (8 in total). Eastmoney often rate-limits an IP that sends many requests in a short time (`Push2RateLimitError`); the affected skills then exit with code 3 and their tests fail. The first block usually lifts after about 5 minutes, but retrying while blocked extends it, sometimes to 40 minutes or more.
+- `python -m pytest -m online` is optional. It needs network access and makes one real request per networked skill (8 in total). Eastmoney often rate-limits an IP that sends many requests in a short time (`Push2RateLimitError`); the affected skills then exit with code 3, stderr says 「被数据源限流」 (rate-limited by the data source), and their tests fail. The first block usually lifts after about 5 minutes, but retrying while blocked extends it, sometimes to 40 minutes or more.
 - The coverage run fails if total coverage drops below 80% (`fail_under` in `pyproject.toml`).
-- `shared/ashare_common.py` is the only source of the common module. After editing it, run `python tools/sync_common.py` to copy it into every `skills/*/scripts/`. A test fails if any copy differs.
+- `shared/ashare_common.py` is the only source of the common module. After editing it, run `python tools/sync_common.py` to copy it into every `skills/*/scripts/`, and commit the copies together with it. A test fails if any copy differs.
 
 ```powershell
 python tools/sync_common.py

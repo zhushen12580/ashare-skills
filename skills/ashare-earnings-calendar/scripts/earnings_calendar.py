@@ -129,19 +129,11 @@ def _main(argv: list[str] | None) -> int:
 
     warnings, events, names = [], [], {}
     hint = "，通常 12 月下旬起陆续公布" if period.endswith("1231") and ref.month >= 11 else ""
-    try:
-        df = ac.fetch("report_schedule", key=period, date=period)
-    except ac.DataError as e:
-        if not hint:
-            raise
-        # ponytail: 年报预约公布之前实时接口直接报错而不是返回空表，所以 11–12 月查年报时把获取失败也当作「暂无预约数据」，
-        # 代价是这段时间真正的网络故障也只出警告、退出码为 0
-        warnings.append(f"报告期 {period} 暂无预约数据{hint}（{e}）")
+    df = ac.fetch("report_schedule", key=period, date=period)  # 主数据：获取失败一律退出码 3
+    if df.empty:  # 预约尚未公布时数据源返回 null，fetch 已转成空表
+        warnings.append(f"报告期 {period} 暂无预约数据{hint}")
     else:
-        if df.empty:
-            warnings.append(f"报告期 {period} 暂无预约数据{hint}")
-        else:
-            events, names = _schedule(df, start, end)
+        events, names = _schedule(df, start, end)
     try:
         forecasts = _forecasts(period, codes)
     except ac.DataError as e:

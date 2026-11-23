@@ -36,7 +36,7 @@ def size_position(capital: float, entry: float, stop: float, risk_pct: float, ma
         _check(math.isfinite(v) and v > 0, f"{name}必须为正数")
     _check(0 < risk_pct <= 100, "风险比例 --risk-pct 必须在 (0, 100] 内")
     _check(0 < max_position_pct <= 100, "最大仓位比例 --max-position-pct 必须在 (0, 100] 内")
-    risk_per_share = round(entry - stop, 4)
+    risk_per_share = entry - stop  # 按完整精度计算股数和亏损，只在输出时取整
     _check(risk_per_share > 0, "仅支持做多：止损价必须低于买入价")
 
     risk_budget = capital * risk_pct / 100
@@ -55,8 +55,8 @@ def size_position(capital: float, entry: float, stop: float, risk_pct: float, ma
     nd = 3 if rule["market"] == "HK" else 2
     position_value = round(shares * entry, 2)
     return {
-        "capital": capital, "risk_pct": risk_pct, "entry": entry, "stop": stop,
-        "risk_budget": round(risk_budget, 2), "risk_per_share": risk_per_share, "lot_rule": rule,
+        "capital": capital, "risk_pct": risk_pct, "entry": entry, "stop": round(stop, 6),
+        "risk_budget": round(risk_budget, 2), "risk_per_share": round(risk_per_share, 6), "lot_rule": rule,
         "shares": shares, "position_value": position_value, "position_pct": ac.pct(position_value, capital),
         "max_loss": round(shares * risk_per_share, 2),
         "targets": {f"r{k}": round(entry + k * risk_per_share, nd) for k in (1, 2, 3)},
@@ -75,7 +75,7 @@ def _sections(d: dict, code: str | None, max_position_pct: float) -> list[tuple[
               ["单笔风险比例", ac.fmt_pct(d["risk_pct"])], ["最大仓位比例", ac.fmt_pct(max_position_pct)],
               ["买入价", ac.fmt_num(d["entry"], nd)], ["止损价", ac.fmt_num(d["stop"], nd)]]
     lots = f"（{d['shares'] // rule['step']} 手）" if rule["step"] > 1 else ""
-    result = [f"- 风险预算：{money(d['risk_budget'])}", f"- 每股风险：{ac.fmt_num(d['risk_per_share'], 4)} {unit}",
+    result = [f"- 风险预算：{money(d['risk_budget'])}", f"- 每股风险：{d['risk_per_share']:.6f}".rstrip("0").rstrip(".") + f" {unit}",
               f"- 计算股数：{d['shares']} 股{lots}", f"- 仓位金额：{money(d['position_value'])}",
               f"- 占总资金：{ac.fmt_pct(d['position_pct'])}", f"- 最大亏损：{money(d['max_loss'])}"]
     if d["capped_by"] == "capital":
@@ -105,7 +105,7 @@ def _main(argv: list[str] | None) -> int:
     stop = args.stop
     if args.stop_pct is not None:
         _check(0 < args.stop_pct < 100, "止损幅度 --stop-pct 必须在 (0, 100) 内")
-        stop = round(args.entry * (1 - args.stop_pct / 100), 4)
+        stop = args.entry * (1 - args.stop_pct / 100)
     rule = lot_rule(args.code, args.lot)
     res = size_position(args.capital, args.entry, stop, args.risk_pct, args.max_position_pct, rule)
     data = {k: v for k, v in res.items() if k != "warnings"}

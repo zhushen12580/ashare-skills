@@ -20,6 +20,7 @@ DISCLAIMER = (
 FIXTURES_ENV = "ASHARE_SKILLS_FIXTURES"
 REPLAY_NOTE = "回放模式：数据来自录制样本，非实时行情"
 DATA_SOURCE = "AKShare 公开数据（东方财富、新浪、乐咕乐股等）"
+DATE_RANGE = (date(1990, 1, 1), date(2099, 12, 31))  # 沪深交易所 1990 年开业；范围外的日期做加减会溢出
 
 
 class UsageError(Exception):
@@ -37,9 +38,14 @@ def today_cn() -> date:
 def parse_date(s: str) -> date:
     if re.fullmatch(r"\d{8}|\d{4}-\d{2}-\d{2}", s, re.A):
         try:
-            return datetime.strptime(s.replace("-", ""), "%Y%m%d").date()
+            d = datetime.strptime(s.replace("-", ""), "%Y%m%d").date()
         except ValueError:
             pass
+        else:
+            lo, hi = DATE_RANGE
+            if lo <= d <= hi:
+                return d
+            raise argparse.ArgumentTypeError(f"超出支持的日期范围：{s}（{lo} 至 {hi}）")
     raise argparse.ArgumentTypeError(f"无效日期：{s}（格式为 YYYYMMDD 或 YYYY-MM-DD）")
 
 
@@ -199,6 +205,13 @@ def fetch(name: str, key: str | None = None, **kwargs):
             df = getattr(ak, func_name)(**args)
             break
         except Exception as e:
+            # ponytail: 按报错文本识别 akshare 的「接口返回 null、没有数据」（如 data_json["result"]["pages"]）；
+            # akshare 改了写法就退回下面的请求失败（退出码 3），不会把故障误报成空数据
+            if isinstance(e, TypeError) and "'NoneType' object is not subscriptable" in str(e):
+                return pd.DataFrame()
+            if any(c.__name__ == "RateLimitError" for c in type(e).__mro__):  # akshare.exceptions.RateLimitError
+                raise DataError(f"{name}（{func_name}）被数据源限流，已停止重试（重试会延长限流）："
+                                f"{type(e).__name__}: {e}") from e
             if attempt == 2:
                 raise DataError(f"{name}（{func_name}）请求失败：{type(e).__name__}: {e}") from e
             time.sleep(attempt + 1)

@@ -12,6 +12,23 @@ import ashare_common as ac
 SKILL = "ashare-trade-journal"
 COLUMNS = ["date", "code", "side", "price", "qty", "fee", "note"]
 SIDES = {"buy": "买入", "sell": "卖出"}
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")  # Excel 会把以这些字符开头的单元格当成公式
+CURRENCY_LABELS = {"CNY": "人民币元", "HKD": "港元"}
+MONEY_FIELDS = ("total_pnl", "avg_win", "avg_loss", "payoff_ratio", "max_loss")
+
+
+def _currency(code: str) -> str:
+    return "HKD" if len(code) == 5 else "CNY"  # 归一化后港股 5 位、A 股 6 位
+
+
+def _escape_note(note: str) -> str:
+    """写入 CSV 前，在以公式字符或单引号开头的备注前加一个单引号，Excel 会把它当文本显示。"""
+    return "'" + note if note.startswith((*FORMULA_PREFIXES, "'")) else note
+
+
+def _unescape_note(note: str) -> str:
+    """_escape_note 的逆操作；手工写的「'普通文字」不是本脚本转义的，原样保留。"""
+    return note[1:] if note.startswith("'") and note[1:].startswith((*FORMULA_PREFIXES, "'")) else note
 
 
 def _check(ok: bool, msg: str) -> None:
@@ -41,7 +58,7 @@ def load(path: Path) -> list[dict]:
                     rows.append(_validate({
                         "date": ac.parse_date(r["date"]), "code": r["code"], "side": r["side"],
                         "price": float(r["price"]), "qty": int(r["qty"]), "fee": float(r["fee"] or 0),
-                        "note": r["note"] or ""}))
+                        "note": _unescape_note(r["note"] or "")}))
                 except (TypeError, ValueError, argparse.ArgumentTypeError, ac.UsageError) as e:
                     raise ac.UsageError(f"交易日志 {path} 第 {reader.line_num} 行无效：{e}") from e
     except UnicodeDecodeError as e:
@@ -71,27 +88,37 @@ def replay(rows: list[dict]) -> tuple[list[dict], list[dict]]:
             if not lot[0]:
                 lots[code].pop(0)
         proceeds = t["price"] * qty - t["fee"]
-        closed.append({"date": t["date"], "code": code, "qty": qty, "cost": round(cost, 2),
+        closed.append({"date": t["date"], "code": code, "currency": _currency(code), "qty": qty,
+                       "cost": round(cost, 2),
                        "proceeds": round(proceeds, 2), "pnl": round(proceeds - cost, 2),
                        "pnl_pct": ac.pct(proceeds - cost, cost)})
     open_positions = []
     for code, ls in sorted(lots.items()):
         if qty := sum(n for n, _, _ in ls):
             avg = sum(n * (p + f) for n, p, f in ls) / qty
-            open_positions.append({"code": code, "qty": qty, "avg_cost": round(avg, 2)})
+            open_positions.append({"code": code, "currency": _currency(code), "qty": qty,
+                                   "avg_cost": round(avg, 2)})
     return closed, open_positions
 
 
 def summarize(closed: list[dict]) -> dict:
+    """currency 为唯一的币种；涉及多个币种时 currency 和金额类字段都为 null（没有约定汇率，不能相加）。"""
     pnls = [c["pnl"] for c in closed]
     wins, losses = [x for x in pnls if x > 0], [x for x in pnls if x < 0]
     avg_win = sum(wins) / len(wins) if wins else None
     avg_loss = sum(losses) / len(losses) if losses else None
-    return {"trades": len(pnls), "wins": len(wins), "losses": len(losses), "win_rate": ac.pct(len(wins), len(pnls)),
-            "total_pnl": round(sum(pnls), 2), "avg_win": None if avg_win is None else round(avg_win, 2),
-            "avg_loss": None if avg_loss is None else round(avg_loss, 2),
-            "payoff_ratio": round(avg_win / abs(avg_loss), 2) if wins and losses else None,
-            "max_loss": min(losses) if losses else None}
+    currencies = {c["currency"] for c in closed}
+    out = {"currency": next(iter(currencies)) if len(currencies) == 1 else None,
+           "trades": len(pnls), "wins": len(wins), "losses": len(losses), "win_rate": ac.pct(len(wins), len(pnls)),
+           "total_pnl": round(sum(pnls), 2), "avg_win": None if avg_win is None else round(avg_win, 2),
+           "avg_loss": None if avg_loss is None else round(avg_loss, 2),
+           "payoff_ratio": round(avg_win / abs(avg_loss), 2) if wins and losses else None,
+           "max_loss": min(losses) if losses else None}
+    return {**out, **dict.fromkeys(MONEY_FIELDS)} if len(currencies) > 1 else out
+
+
+def _by_currency(closed: list[dict]) -> list[dict]:
+    return [summarize([c for c in closed if c["currency"] == cur]) for cur in sorted({c["currency"] for c in closed})]
 
 
 def _by_code(closed: list[dict]) -> list[dict]:
@@ -99,30 +126,42 @@ def _by_code(closed: list[dict]) -> list[dict]:
     for c in closed:
         n, pnl = acc.get(c["code"], (0, 0.0))
         acc[c["code"]] = (n + 1, pnl + c["pnl"])
-    return [{"code": k, "trades": n, "pnl": round(p, 2)} for k, (n, p) in sorted(acc.items())]
+    return [{"code": k, "currency": _currency(k), "trades": n, "pnl": round(p, 2)} for k, (n, p) in sorted(acc.items())]
 
 
-def _money(x) -> str:
-    return "-" if x is None else f"{ac.fmt_num(x, comma=True)} 元"
+def _money(x, currency: str | None) -> str:
+    return "-" if x is None else f"{ac.fmt_num(x, comma=True)} {'港元' if currency == 'HKD' else '元'}"
 
 
 def _sections(d: dict, start, end) -> list[tuple[str, str]]:
     s = d["summary"]
     summary = [f"- 统计区间（按卖出日期）：{start or '最早'} 至 {end or '最新'}",
                f"- 平仓笔数：{s['trades']} 笔", f"- 盈利笔数：{s['wins']} 笔；亏损笔数：{s['losses']} 笔",
-               f"- 已实现盈亏合计：{_money(s['total_pnl'])}", f"- 胜率：{ac.fmt_pct(s['win_rate'])}",
-               f"- 平均盈利：{_money(s['avg_win'])}；平均亏损：{_money(s['avg_loss'])}",
-               f"- 盈亏比：{ac.fmt_num(s['payoff_ratio'])}", f"- 最大单笔亏损：{_money(s['max_loss'])}"]
-    closed = [[c["date"], c["code"], c["qty"], ac.fmt_num(c["cost"], comma=True), ac.fmt_num(c["proceeds"], comma=True),
-               ac.fmt_num(c["pnl"], comma=True), ac.fmt_pct(c["pnl_pct"])] for c in d["closed"]]
-    by_code = [[b["code"], b["trades"], ac.fmt_num(b["pnl"], comma=True)] for b in d["by_code"]]
-    holdings = [[p["code"], p["qty"], ac.fmt_num(p["avg_cost"])] for p in d["open_positions"]]
+               f"- 胜率：{ac.fmt_pct(s['win_rate'])}"]
+    if len(d["by_currency"]) > 1:
+        rows = [[CURRENCY_LABELS[b["currency"]], b["trades"], ac.fmt_pct(b["win_rate"])]
+                + [_money(b[k], b["currency"]) for k in ("total_pnl", "avg_win", "avg_loss")]
+                + [ac.fmt_num(b["payoff_ratio"]), _money(b["max_loss"], b["currency"])] for b in d["by_currency"]]
+        summary += ["", "平仓涉及多个币种，金额类指标按币种分别统计，不做汇率换算：", "", ac.md_table(
+            ["币种", "平仓笔数", "胜率", "已实现盈亏合计", "平均盈利", "平均亏损", "盈亏比", "最大单笔亏损"], rows)]
+    else:
+        cur = s["currency"]
+        summary += [f"- 币种：{CURRENCY_LABELS.get(cur, '-')}", f"- 已实现盈亏合计：{_money(s['total_pnl'], cur)}",
+                    f"- 平均盈利：{_money(s['avg_win'], cur)}；平均亏损：{_money(s['avg_loss'], cur)}",
+                    f"- 盈亏比：{ac.fmt_num(s['payoff_ratio'])}", f"- 最大单笔亏损：{_money(s['max_loss'], cur)}"]
+    closed = [[c["date"], c["code"], CURRENCY_LABELS[c["currency"]], c["qty"], ac.fmt_num(c["cost"], comma=True),
+               ac.fmt_num(c["proceeds"], comma=True), ac.fmt_num(c["pnl"], comma=True), ac.fmt_pct(c["pnl_pct"])]
+              for c in d["closed"]]
+    by_code = [[b["code"], CURRENCY_LABELS[b["currency"]], b["trades"], ac.fmt_num(b["pnl"], comma=True)]
+               for b in d["by_code"]]
+    holdings = [[p["code"], CURRENCY_LABELS[p["currency"]], p["qty"], ac.fmt_num(p["avg_cost"])]
+                for p in d["open_positions"]]
     return [
         ("绩效汇总", "\n".join(summary)),
-        ("平仓明细", ac.md_table(["卖出日期", "代码", "股数", "成本（元）", "卖出净额（元）", "盈亏（元）", "盈亏率"], closed)),
-        ("按代码汇总", ac.md_table(["代码", "平仓笔数", "盈亏（元）"], by_code)),
-        ("当前持仓", ac.md_table(["代码", "持仓股数", "含费成本均价（元）"], holdings)
-         + "\n\n成本均价含买入费用；不接实时行情，不计算浮动盈亏。"),
+        ("平仓明细", ac.md_table(["卖出日期", "代码", "币种", "股数", "成本", "卖出净额", "盈亏", "盈亏率"], closed)),
+        ("按代码汇总", ac.md_table(["代码", "币种", "平仓笔数", "盈亏"], by_code)),
+        ("当前持仓", ac.md_table(["代码", "币种", "持仓股数", "含费成本均价"], holdings)
+         + "\n\n金额按各行的币种计（A 股为人民币元，港股为港元）；成本均价含买入费用；不接实时行情，不计算浮动盈亏。"),
     ]
 
 
@@ -138,7 +177,7 @@ def _append(path: Path, t: dict) -> None:
             w = csv.writer(f)
             if new:
                 w.writerow(COLUMNS)
-            w.writerow([t[c] for c in COLUMNS])
+            w.writerow([_escape_note(t[c]) if c == "note" else t[c] for c in COLUMNS])
     except OSError as e:
         raise ac.UsageError(f"无法写入交易日志 {path}：{e}") from e
 
@@ -160,8 +199,8 @@ def _report(args) -> int:
     closed, open_positions = replay(load(Path(args.journal)))
     closed = [c for c in closed
               if (args.start is None or c["date"] >= args.start) and (args.end is None or c["date"] <= args.end)]
-    data = {"closed": closed, "summary": summarize(closed), "by_code": _by_code(closed),
-            "open_positions": open_positions}
+    data = {"closed": closed, "summary": summarize(closed), "by_currency": _by_currency(closed),
+            "by_code": _by_code(closed), "open_positions": open_positions}
     ac.emit(SKILL, "交易日志与绩效统计", _sections(data, args.start, args.end), data,
             as_of=args.end or ac.today_cn(), params=vars(args), output_dir=args.output_dir, offline=True)
     return 0
