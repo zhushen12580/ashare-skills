@@ -1,0 +1,101 @@
+import re
+from datetime import date
+
+import pytest
+from conftest import DEMO, load_script, read_only_json
+
+import ashare_common as ac
+
+ds = load_script("ashare-dividend-screener", "dividend_screener")
+PREFIX = "ashare-dividend-screener_"
+
+
+def test_report_periods():
+    assert ds.report_periods(date(2026, 11, 20)) == ["20251231", "20260630"]
+    assert ds.report_periods(date(2026, 4, 30)) == ["20241231", "20250630"]
+    assert ds.report_periods(date(2026, 5, 1)) == ["20250630", "20251231"]
+    assert ds.report_periods(date(2026, 9, 1)) == ["20251231", "20260630"]
+    assert ds.report_periods(date(2026, 8, 31)) == ["20250630", "20251231"]
+
+
+def test_story_screen(demo, tmp_path, capsys):
+    assert ds.main(["--date", "20261120", "--min-yield", "3", "--top", "20", "--output-dir", str(tmp_path)]) == 0
+    md = capsys.readouterr().out
+    assert re.findall(r"^## (.+)$", md, re.M) == ["筛选条件", "筛选结果", "免责声明"]
+    assert md.splitlines()[0] == f"# 高股息筛选（{ac.today_cn():%Y-%m-%d}）"
+    assert "回放模式" in md.split("\n## ")[0]
+    assert (tmp_path / f"{PREFIX}{ac.today_cn():%Y%m%d}.md").exists()
+    doc = read_only_json(tmp_path, PREFIX)
+    d = doc["data"]
+    assert doc["as_of"] == ac.today_cn().isoformat()
+    assert d["periods"] == ["20251231", "20260630"] and d["count"] > 20 and len(d["items"]) == 20
+    ys = [i["dividend_yield"] for i in d["items"]]
+    assert ys == sorted(ys, reverse=True) and min(ys) >= 3.0
+    assert not any("ST" in i["name"].upper() or "退" in i["name"] for i in d["items"])
+    assert all(i["pe"] > 0 and i["mv_yi"] >= 50 for i in d["items"])
+    assert "股息率" in md and f"符合条件 {d['count']} 只，展示前 20 只" in md
+    assert "| 代码 | 名称 | 最新价(元) | 每股分红(元) | 股息率 | 动态市盈率 | 总市值(亿元) | 派息率 | 标记 |" in md
+    table = md.split("## 筛选结果")[1].split("\n## ")[0]
+    assert table.count("\n|") == 2 + 20
+
+
+def test_scenarios(demo, tmp_path):
+    assert ds.main(["--date", "20261120", "--min-yield", "0", "--top", "500", "--output-dir", str(tmp_path)]) == 0
+    d = read_only_json(tmp_path, PREFIX)["data"]
+    by_code = {i["code"]: i for i in d["items"]}
+    assert d["count"] == len(d["items"])
+    assert by_code["601988"]["dps"] == 0.24 and by_code["601988"]["dividend_yield"] == 4.8
+    assert by_code["601988"]["price"] == 5.0 and by_code["601988"]["payout_ratio"] == 17.33
+    assert by_code["600015"]["dps"] == 0.15 and by_code["600015"]["payout_ratio"] is None
+    assert not {"600234", "600087", "600010", "603999"} & set(by_code)
+    assert by_code["600050"]["payout_ratio"] == 133.33 and "派息率>100%" in by_code["600050"]["flags"]
+    assert by_code["601988"]["flags"] == []
+    assert all(i["dps"] > 0 for i in d["items"])  # 没有分红方案的股票不进入结果
+
+
+def test_no_match_is_ok(demo, tmp_path, capsys):
+    assert ds.main(["--min-yield", "99", "--output-dir", str(tmp_path)]) == 0
+    md = capsys.readouterr().out
+    d = read_only_json(tmp_path, PREFIX)["data"]
+    assert d["items"] == [] and d["count"] == 0
+    assert "（无数据）" in md and "符合条件 0 只" in md
+
+
+def test_one_period_missing(replay_copy, tmp_path):
+    replay_copy(drop=["dividend_plan__20260630.csv"])
+    out = tmp_path / "out"
+    assert ds.main(["--date", "20261120", "--min-yield", "0", "--top", "500", "--output-dir", str(out)]) == 0
+    doc = read_only_json(out, PREFIX)
+    assert any("20260630" in w and "分红数据暂不可用" in w for w in doc["warnings"])
+    by_code = {i["code"]: i for i in doc["data"]["items"]}
+    assert by_code["601988"]["dps"] == 0.13 and "600015" not in by_code
+
+
+def test_both_periods_missing(replay_copy, tmp_path, capsys):
+    replay_copy(drop=["dividend_plan__20251231.csv", "dividend_plan__20260630.csv"])
+    out = tmp_path / "out"
+    assert ds.main(["--date", "20261120", "--output-dir", str(out)]) == 0
+    md = capsys.readouterr().out
+    doc = read_only_json(out, PREFIX)
+    assert doc["data"]["items"] == [] and doc["data"]["count"] == 0
+    assert len([w for w in doc["warnings"] if "分红数据暂不可用" in w]) == 2
+    assert "数据暂不可用" in md.split("## 筛选结果")[1]
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_spot_missing_exit_3(replay_copy, tmp_path, capsys, empty):
+    if empty:
+        replay_copy(files={"a_spot.csv": (DEMO / "a_spot.csv").read_text(encoding="utf-8").splitlines()[0] + "\n"})
+    else:
+        replay_copy(drop=["a_spot.csv"])
+    assert ds.main(["--output-dir", str(tmp_path / "out")]) == 3
+    err = capsys.readouterr().err
+    assert ("数据源返回空数据" if empty else "a_spot.csv") in err and "Traceback" not in err
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("argv", [["--top", "0"], ["--min-yield", "x"], ["--date", "2026-13-01"]])
+def test_bad_args(demo, tmp_path, capsys, argv):
+    assert ds.main([*argv, "--output-dir", str(tmp_path)]) == 2
+    assert "Traceback" not in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())

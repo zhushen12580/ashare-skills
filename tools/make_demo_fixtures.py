@@ -396,7 +396,71 @@ def build_hist(out: Path) -> None:
         write_csv(out, filename, A_HIST_COLUMNS if code else HK_HIST_COLUMNS, rows)
 
 
-BUILDERS = [build_market, build_calendar, build_limit_up, build_sector, build_connect, build_hist]
+# ---------- 股息筛选：dividend_plan（stock_fhps_em），报告期 20251231 / 20260630 ----------
+
+FHPS_COLUMNS = ["代码", "名称", "送转股份-送转总比例", "送转股份-送转比例", "送转股份-转股比例", "现金分红-现金分红比例",
+                "现金分红-股息率", "每股收益", "每股净资产", "每股公积金", "每股未分配利润", "净利润同比增长", "总股本",
+                "预案公告日", "股权登记日", "除权除息日", "方案进度", "最新公告日期"]
+# 代码, 报告期, 每 10 股派现（元）, 每股收益（None 为随机）, 方案进度（None 为随机）
+DIVIDEND_FIXED = [("601988", "20251231", 1.30, 0.75, None), ("601988", "20260630", 1.10, None, None),
+                  ("600015", "20251231", 5.00, None, "股东大会否决"), ("600015", "20260630", 1.50, None, None),
+                  ("600234", "20251231", 3.00, None, None), ("600087", "20251231", 1.00, None, None),
+                  ("600010", "20251231", 1.00, None, None), ("603999", "20251231", 5.00, None, None),
+                  ("600050", "20251231", 2.00, 0.15, None)]
+# 报告期: (预案公告日起点, 预案公告日跨度天数, 股权登记日所在区间)
+DIVIDEND_DATES = {"20251231": (date(2026, 3, 15), 44, (date(2026, 6, 1), date(2026, 7, 31))),
+                  "20260630": (date(2026, 8, 10), 20, (date(2026, 9, 15), date(2026, 11, 13)))}
+
+
+def _fhps_row(rng: random.Random, spot: dict, period: str, ratio: float, eps, progress) -> dict:
+    price = float(spot["最新价"])
+    eps = ratio / 10 / rng.uniform(0.3, 0.9) if eps is None else eps  # 派息率 30%-90%
+    progress = progress or rng.choice(["实施分配", "实施分配", "董事会预案"])
+    plan_start, span, (reg_lo, reg_hi) = DIVIDEND_DATES[period]
+    announced = plan_start + timedelta(rng.randint(0, span))
+    row = {"代码": spot["代码"], "名称": spot["名称"], "现金分红-现金分红比例": _f(ratio),
+           "现金分红-股息率": _f(ratio / 10 / price * rng.uniform(0.9, 1.1), 6), "每股收益": _f(eps, 4),
+           "每股净资产": _f(rng.uniform(2, 12), 4), "每股公积金": _f(rng.uniform(0.1, 5), 4),
+           "每股未分配利润": _f(rng.uniform(0.2, 8), 4), "净利润同比增长": _f(rng.uniform(-30, 40), 4),
+           "总股本": round(float(spot["总市值"]) / price), "预案公告日": announced.isoformat(), "方案进度": progress,
+           "最新公告日期": announced.isoformat()}
+    if rng.random() < 0.1:  # 少数方案带送转
+        give, convert = rng.choice([0, 1]), rng.choice([2, 3, 4])
+        row.update({"送转股份-送转总比例": give + convert, "送转股份-送转比例": give or "", "送转股份-转股比例": convert})
+    if progress == "实施分配":  # 除权除息日为股权登记日的下一个交易日
+        days = trade_days(reg_lo, reg_hi)
+        i = rng.randrange(len(days) - 1)
+        row.update({"股权登记日": days[i].isoformat(), "除权除息日": days[i + 1].isoformat(),
+                    "最新公告日期": (days[i] - timedelta(3)).isoformat()})
+    return row
+
+
+def build_dividend(out: Path) -> None:
+    rng = random.Random(20261125)
+    spot = a_spot_rows()
+    by_code, n = {r["代码"]: r for r in spot}, len(SPOT_FIXED)
+    rows = {p: [] for p in DIVIDEND_DATES}
+    for code, period, ratio, eps, progress in DIVIDEND_FIXED:
+        rows[period].append(_fhps_row(rng, by_code[code], period, ratio, eps, progress))
+    # 高股息候选（a_spot_rows 生成行下标 44-123）：两期合计股息率 1.5%-7.5%，其中 48 只有中报分红
+    candidates = spot[n + 44:n + 124]
+    interim = {r["代码"] for r in rng.sample(candidates, 48)}
+    for r in candidates:
+        total = rng.uniform(1.5, 7.5) / 100 * float(r["最新价"]) * 10  # 两期每 10 股派现合计
+        share = rng.uniform(0.55, 0.75) if r["代码"] in interim else 1
+        rows["20251231"].append(_fhps_row(rng, r, "20251231", round(total * share, 2), None, None))
+        if r["代码"] in interim:
+            rows["20260630"].append(_fhps_row(rng, r, "20260630", round(total * (1 - share), 2), None, None))
+    # 其他 33 只（不含停牌股）：只有年报分红，股息率 0.2%-2.5%
+    for r in rng.sample(spot[n + 5:n + 44] + spot[n + 124:], 33):
+        ratio = round(rng.uniform(0.2, 2.5) / 100 * float(r["最新价"]) * 10, 2)
+        rows["20251231"].append(_fhps_row(rng, r, "20251231", ratio, None, None))
+    for period, items in rows.items():
+        rng.shuffle(items)
+        write_csv(out, f"dividend_plan__{period}.csv", FHPS_COLUMNS, items)
+
+
+BUILDERS = [build_market, build_calendar, build_limit_up, build_sector, build_connect, build_hist, build_dividend]
 
 
 def main(out: Path = DEMO) -> int:
