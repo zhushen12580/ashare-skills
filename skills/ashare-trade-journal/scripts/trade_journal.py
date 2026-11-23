@@ -5,6 +5,7 @@ import csv
 import math
 import sys
 from collections import defaultdict
+from fractions import Fraction
 from pathlib import Path
 
 import ashare_common as ac
@@ -15,10 +16,24 @@ SIDES = {"buy": "买入", "sell": "卖出"}
 FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")  # Excel 会把以这些字符开头的单元格当成公式
 CURRENCY_LABELS = {"CNY": "人民币元", "HKD": "港元"}
 MONEY_FIELDS = ("total_pnl", "avg_win", "avg_loss", "payoff_ratio", "max_loss")
+MAX_PRICE, MAX_QTY, MAX_FEE = 1e6, 10**12, 1e12  # 上限保证金额换回浮点数时不会溢出
 
 
 def _currency(code: str) -> str:
     return "HKD" if len(code) == 5 else "CNY"  # 归一化后港股 5 位、A 股 6 位
+
+
+def _exact(x: float) -> Fraction:
+    """按用户输入的十进制值精确计算：浮点下 0.1 + 0.2 ≠ 2 × 0.15，打平的交易会被算成亏损。"""
+    return Fraction(repr(x))
+
+
+def _cents(x: Fraction | None) -> float | None:
+    """盈亏按完整精度判断和汇总，只在输出时四舍五入到分（0.005 → 0.01，-0.005 → -0.01）。"""
+    if x is None:
+        return None
+    cents = math.floor(abs(x) * 100 + Fraction(1, 2))
+    return (cents if x >= 0 else -cents) / 100
 
 
 def _escape_note(note: str) -> str:
@@ -38,9 +53,9 @@ def _check(ok: bool, msg: str) -> None:
 
 def _validate(t: dict) -> dict:
     _check(t["side"] in SIDES, f"买卖方向必须是 buy 或 sell：{t['side']}")
-    _check(math.isfinite(t["price"]) and t["price"] > 0, "价格必须为正数")
-    _check(t["qty"] > 0, "数量必须为正整数")
-    _check(math.isfinite(t["fee"]) and t["fee"] >= 0, "费用不能为负数")
+    _check(math.isfinite(t["price"]) and 0 < t["price"] <= MAX_PRICE, f"价格必须为正数且不超过 {MAX_PRICE:,.0f}")
+    _check(0 < t["qty"] <= MAX_QTY, f"数量必须为正整数且不超过 {MAX_QTY:,}")
+    _check(math.isfinite(t["fee"]) and 0 <= t["fee"] <= MAX_FEE, f"费用不能为负数，也不能超过 {MAX_FEE:,.0f}")
     return {**t, "code": ac.norm_code(t["code"])[0]}
 
 
@@ -77,13 +92,13 @@ def replay(rows: list[dict]) -> tuple[list[dict], list[dict]]:
     lots = defaultdict(list)  # code → FIFO 买入批次 [剩余股数, 买入价, 每股费用]
     closed = []
     for t in sorted(rows, key=lambda r: r["date"]):  # 稳定排序：同日按文件顺序
-        code, qty = t["code"], t["qty"]
+        code, qty, price, fee = t["code"], t["qty"], _exact(t["price"]), _exact(t["fee"])
         if t["side"] == "buy":
-            lots[code].append([qty, t["price"], t["fee"] / qty])
+            lots[code].append([qty, price, fee / qty])
             continue
         held = sum(lot[0] for lot in lots[code])
         _check(qty <= held, f"卖出数量超过持仓：{code} 在 {t['date']} 持仓 {held} 股，卖出 {qty} 股")
-        cost, left = 0.0, qty
+        cost, left = Fraction(0), qty
         while left:
             lot = lots[code][0]
             n = min(left, lot[0])
@@ -92,17 +107,15 @@ def replay(rows: list[dict]) -> tuple[list[dict], list[dict]]:
             left -= n
             if not lot[0]:
                 lots[code].pop(0)
-        proceeds = t["price"] * qty - t["fee"]
+        proceeds = price * qty - fee
         closed.append({"date": t["date"], "code": code, "currency": _currency(code), "qty": qty,
-                       "cost": round(cost, 2),
-                       "proceeds": round(proceeds, 2), "pnl": round(proceeds - cost, 2),
-                       "pnl_pct": ac.pct(proceeds - cost, cost)})
+                       "cost": cost, "proceeds": proceeds, "pnl": proceeds - cost})  # 完整精度，输出时由 _rounded 取整
     open_positions = []
     for code, ls in sorted(lots.items()):
         if qty := sum(n for n, _, _ in ls):
             avg = sum(n * (p + f) for n, p, f in ls) / qty
             open_positions.append({"code": code, "currency": _currency(code), "qty": qty,
-                                   "avg_cost": round(avg, 2)})
+                                   "avg_cost": _cents(avg)})
     return closed, open_positions
 
 
@@ -115,10 +128,9 @@ def summarize(closed: list[dict]) -> dict:
     currencies = {c["currency"] for c in closed}
     out = {"currency": next(iter(currencies)) if len(currencies) == 1 else None,
            "trades": len(pnls), "wins": len(wins), "losses": len(losses), "win_rate": ac.pct(len(wins), len(pnls)),
-           "total_pnl": round(sum(pnls), 2), "avg_win": None if avg_win is None else round(avg_win, 2),
-           "avg_loss": None if avg_loss is None else round(avg_loss, 2),
-           "payoff_ratio": round(avg_win / abs(avg_loss), 2) if wins and losses else None,
-           "max_loss": min(losses) if losses else None}
+           "total_pnl": _cents(sum(pnls)), "avg_win": _cents(avg_win), "avg_loss": _cents(avg_loss),
+           "payoff_ratio": _cents(avg_win / abs(avg_loss)) if wins and losses else None,
+           "max_loss": _cents(min(losses, default=None))}
     return {**out, **dict.fromkeys(MONEY_FIELDS)} if len(currencies) > 1 else out
 
 
@@ -129,9 +141,14 @@ def _by_currency(closed: list[dict]) -> list[dict]:
 def _by_code(closed: list[dict]) -> list[dict]:
     acc = {}
     for c in closed:
-        n, pnl = acc.get(c["code"], (0, 0.0))
+        n, pnl = acc.get(c["code"], (0, 0))
         acc[c["code"]] = (n + 1, pnl + c["pnl"])
-    return [{"code": k, "currency": _currency(k), "trades": n, "pnl": round(p, 2)} for k, (n, p) in sorted(acc.items())]
+    return [{"code": k, "currency": _currency(k), "trades": n, "pnl": _cents(p)} for k, (n, p) in sorted(acc.items())]
+
+
+def _rounded(c: dict) -> dict:
+    return {**c, "cost": _cents(c["cost"]), "proceeds": _cents(c["proceeds"]), "pnl": _cents(c["pnl"]),
+            "pnl_pct": ac.pct(float(c["pnl"]), float(c["cost"]))}
 
 
 def _money(x, currency: str | None) -> str:
@@ -204,7 +221,7 @@ def _report(args) -> int:
     closed, open_positions = replay(load(Path(args.journal)))
     closed = [c for c in closed
               if (args.start is None or c["date"] >= args.start) and (args.end is None or c["date"] <= args.end)]
-    data = {"closed": closed, "summary": summarize(closed), "by_currency": _by_currency(closed),
+    data = {"closed": [_rounded(c) for c in closed], "summary": summarize(closed), "by_currency": _by_currency(closed),
             "by_code": _by_code(closed), "open_positions": open_positions}
     ac.emit(SKILL, "交易日志与绩效统计", _sections(data, args.start, args.end), data,
             as_of=args.end or ac.today_cn(), params=vars(args), output_dir=args.output_dir, offline=True)

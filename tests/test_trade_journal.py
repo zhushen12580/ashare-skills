@@ -169,6 +169,40 @@ def test_fifo_partial(tmp_path):
     assert open_positions == [{"code": "300750", "currency": "CNY", "qty": 50, "avg_cost": 12.01}]
 
 
+def test_sub_cent_pnl_classified_before_rounding(tmp_path, capsys):
+    # 港股 1.001 买、1.002 卖赚 0.001 港元：先取整到分会变成 0，被算成既不盈利也不亏损
+    j = tmp_path / "j.csv"
+    assert _add(j, "--date", "2026-11-02", "--code", "00700", "--side", "buy", "--price", "1.001", "--qty", "1") == 0
+    assert _add(j, "--date", "2026-11-03", "--code", "00700", "--side", "sell", "--price", "1.002", "--qty", "1") == 0
+    s = _report(j, tmp_path / "out")["summary"]
+    assert (s["trades"], s["wins"], s["losses"], s["win_rate"], s["total_pnl"]) == (1, 1, 0, 100.0, 0.0)
+    assert "胜率：100.00%" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("sell,pnl", [("1.005", 0.01), ("1.015", 0.02), ("0.995", -0.01)])
+def test_cents_round_half_up(tmp_path, sell, pnl):
+    # 金额按四舍五入保留到分，不用银行家舍入（0.005 → 0.01，不是 0.00）
+    j = tmp_path / "j.csv"
+    assert _add(j, "--date", "2026-11-02", "--code", "00700", "--side", "buy", "--price", "1", "--qty", "1") == 0
+    assert _add(j, "--date", "2026-11-03", "--code", "00700", "--side", "sell", "--price", sell, "--qty", "1") == 0
+    d = _report(j, tmp_path / "out")
+    assert (d["closed"][0]["pnl"], d["summary"]["total_pnl"]) == (pnl, pnl)
+
+
+def test_break_even_is_neither_win_nor_loss(tmp_path):
+    # 浮点下 0.1 + 0.2 ≠ 2 × 0.15，按完整精度比较时打平的交易会被算成亏损
+    j = tmp_path / "j.csv"
+    for a in [["--date", "2026-11-02", "--side", "buy", "--price", "0.1", "--qty", "1"],
+              ["--date", "2026-11-02", "--side", "buy", "--price", "0.2", "--qty", "1"],
+              ["--date", "2026-11-03", "--side", "sell", "--price", "0.15", "--qty", "2"],
+              ["--date", "2026-11-04", "--side", "buy", "--price", "10", "--qty", "3", "--fee", "1"],
+              ["--date", "2026-11-05", "--side", "sell", "--price", "10.5", "--qty", "3", "--fee", "0.5"]]:
+        assert _add(j, "--code", "00700", *a) == 0
+    d = _report(j, tmp_path / "out")
+    assert [c["pnl"] for c in d["closed"]] == [0.0, 0.0]
+    assert (d["summary"]["wins"], d["summary"]["losses"], d["summary"]["win_rate"]) == (0, 0, 0.0)
+
+
 def test_report_date_filter(tmp_path):
     j = tmp_path / "j.csv"
     _story(j)
@@ -213,6 +247,7 @@ def test_empty_journal_report(tmp_path, capsys):
     "date,code,side,price,qty,fee,note\n2026-11-02,000001,buy,10,0,0,\n",
     "date,code,side,price,qty,fee,note\n2026-11-02,000001,buy,10,100,-1,\n",
     "date,code,side,price,qty,fee,note\n2026-11-02,000001,buy,10\n",
+    "date,code,side,price,qty,fee,note\n2026-11-02,00700,buy,1e308,2,0,\n2026-11-03,00700,sell,1e308,2,0,\n",
 ])
 def test_bad_journal_file(tmp_path, capsys, text):
     j = tmp_path / "j.csv"
@@ -232,6 +267,7 @@ def test_gbk_journal_rejected(tmp_path, capsys):
 @pytest.mark.parametrize("args", [
     ["--qty", "0"], ["--qty", "1.5"], ["--price", "-1"], ["--price", "0"], ["--price", "nan"], ["--fee", "-1"],
     ["--side", "hold"], ["--date", "2026/11/02"], ["--code", "abc"],
+    ["--price", "1e308"], ["--price", "1000001"], ["--qty", "1000000000001"], ["--fee", "1e308"],
 ])
 def test_add_validation(tmp_path, capsys, args):
     base = {"--date": "2026-11-02", "--code": "000001", "--side": "buy", "--price": "10", "--qty": "100"}

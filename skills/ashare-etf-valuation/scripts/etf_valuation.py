@@ -118,10 +118,10 @@ def _main(argv: list[str] | None) -> int:
     window, warnings = _window(pe_rows, end, args.years)
     pe_ttm, pe_p, pe_stats = _measure(pe_rows, window["start"])
     try:
-        pb_rows = _series("index_pb", index_name, index_code, "市净率", as_of)  # 与 PE 对齐到 as_of
+        pb_rows = _series("index_pb", index_name, index_code, "市净率", end)  # 与 PE 一样截到 --date
         pb, pb_p, pb_stats = _measure(pb_rows, window["start"])
-        if pb_rows[-1][0] != as_of:
-            warnings.append(f"PB 数据截至 {pb_rows[-1][0]}，早于 PE 数据日期 {as_of}")
+        if (pb_day := pb_rows[-1][0]) != as_of:
+            warnings.append(f"PB 数据截至 {pb_day}，{'早' if pb_day < as_of else '晚'}于 PE 数据日期 {as_of}")
     except ac.DataError as e:
         pb = pb_p = pb_stats = None
         warnings.append(f"PB {NA}：{e}")

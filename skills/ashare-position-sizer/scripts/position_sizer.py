@@ -9,6 +9,8 @@ import ashare_common as ac
 
 SKILL = "ashare-position-sizer"
 RISK_NOTE = "T+1 与跌停限制下可能无法按止损价卖出，实际亏损可能大于计算值"
+MAX_CAPITAL = 1e12  # 上限保证股数不超过 1e15，十进制取整不会超出精度，浮点金额也能精确到分
+MAX_PRICE = 1e6
 
 
 def _check(ok: bool, msg: str) -> None:
@@ -31,21 +33,23 @@ def lot_rule(code: str | None, lot: int | None) -> dict:
     return {"market": "A", "min": 100, "step": 100, "desc": "沪深主板 / 创业板：100 股整手"}
 
 
-def size_position(capital: float, entry: float, stop: float, risk_pct: float, max_position_pct: float,
+def size_position(capital: float, entry: float, stop: float | Decimal, risk_pct: float, max_position_pct: float,
                   rule: dict) -> dict:
+    """股数、亏损和目标价都按用户输入的十进制值精确计算，只在输出时取整。
+    二进制浮点下 3600 / (4.07 - 4.02) = 71999.999…，会少算一股。stop 可以是 --stop-pct 算出的 Decimal。"""
     for name, v in (("资金", capital), ("买入价", entry), ("止损价", stop)):
         _check(math.isfinite(v) and v > 0, f"{name}必须为正数")
+    _check(capital <= MAX_CAPITAL, f"资金不能超过 {MAX_CAPITAL:,.0f}")
+    lo = 0.001 if rule["market"] == "HK" else 0.01  # 最小价位：港股 0.001，A 股 0.01
+    _check(lo <= entry <= MAX_PRICE, f"买入价必须在 {lo:g} 到 {MAX_PRICE:,.0f} 之间")
     _check(0 < risk_pct <= 100, "风险比例 --risk-pct 必须在 (0, 100] 内")
     _check(0 < max_position_pct <= 100, "最大仓位比例 --max-position-pct 必须在 (0, 100] 内")
-    risk_per_share = entry - stop  # 按完整精度计算股数和亏损，只在输出时取整
+    c, e, s, r, m = (Decimal(str(v)) for v in (capital, entry, stop, risk_pct, max_position_pct))
+    risk_per_share = e - s
     _check(risk_per_share > 0, "仅支持做多：止损价必须低于买入价")
 
-    risk_budget = capital * risk_pct / 100
-    # 股数按用户输入的十进制值精确计算：二进制浮点下 3600 / (4.07 - 4.02) = 71999.999…，会少算一股
-    dec = {k: Decimal(repr(v)) for k, v in
-           (("capital", capital), ("entry", entry), ("stop", stop), ("risk", risk_pct), ("max", max_position_pct))}
-    raw = dec["capital"] * dec["risk"] / 100 / (dec["entry"] - dec["stop"])
-    cap = dec["capital"] * dec["max"] / 100 / dec["entry"]
+    raw = c * r / 100 / risk_per_share
+    cap = c * m / 100 / e
     capped_by = None
     if raw > cap:
         raw = cap
@@ -57,14 +61,15 @@ def size_position(capital: float, entry: float, stop: float, risk_pct: float, ma
         warnings.append(f"按风险参数计算的股数低于最低买入量 {rule['min']} 股")
 
     nd = 3 if rule["market"] == "HK" else 2
-    position_value = round(shares * entry, 2)
+    position_value = round(float(shares * e), 2)
     return {
-        "capital": capital, "risk_pct": risk_pct, "entry": entry, "stop": round(stop, 6),
-        "risk_budget": round(risk_budget, 2), "risk_per_share": round(risk_per_share, 6), "lot_rule": rule,
-        "shares": shares, "position_value": position_value, "position_pct": ac.pct(position_value, capital),
-        "max_loss": round(shares * risk_per_share, 2),
-        "targets": {f"r{k}": round(entry + k * risk_per_share, nd) for k in (1, 2, 3)},
+        "capital": capital, "risk_pct": risk_pct, "entry": entry, "stop": round(float(s), 6),
+        "risk_budget": round(float(c * r / 100), 2), "risk_per_share": round(float(risk_per_share), 6),
+        "lot_rule": rule, "shares": shares, "position_value": position_value,
+        "position_pct": ac.pct(position_value, capital), "max_loss": round(float(shares * risk_per_share), 2),
+        "targets": {f"r{k}": round(float(e + k * risk_per_share), nd) for k in (1, 2, 3)},
         "capped_by": capped_by, "warnings": warnings,
+        "profits": [round(float(k * shares * risk_per_share), 2) for k in (1, 2, 3)],  # 只用于 Markdown
     }
 
 
@@ -86,8 +91,7 @@ def _sections(d: dict, code: str | None, max_position_pct: float) -> list[tuple[
         result.append("- 按风险预算算出的股数超过总资金可买数量，已按总资金截断")
     elif d["capped_by"] == "max_position_pct":
         result.append(f"- 按风险预算算出的股数超过最大仓位 {ac.fmt_pct(max_position_pct)}，已按最大仓位截断")
-    targets = [[f"{k}R", ac.fmt_num(d["targets"][f"r{k}"], nd), money(k * d["risk_per_share"] * d["shares"])]
-               for k in (1, 2, 3)]
+    targets = [[f"{k}R", ac.fmt_num(d["targets"][f"r{k}"], nd), money(d["profits"][k - 1])] for k in (1, 2, 3)]
     return [("输入参数", ac.md_table(["项目", "数值"], inputs)), ("计算结果", "\n".join(result)),
             ("目标价", ac.md_table(["目标", f"价格（{unit}）", "按计算股数的盈利"], targets)), ("风险提示", RISK_NOTE)]
 
@@ -109,12 +113,13 @@ def _main(argv: list[str] | None) -> int:
     stop = args.stop
     if args.stop_pct is not None:
         _check(0 < args.stop_pct < 100, "止损幅度 --stop-pct 必须在 (0, 100) 内")
-        stop = args.entry * (1 - args.stop_pct / 100)
+        # 十进制计算：浮点下 10 × (1 − 7 / 100) = 9.299999…，每股风险变大，会少算一手
+        stop = Decimal(repr(args.entry)) * (1 - Decimal(repr(args.stop_pct)) / 100)
     rule = lot_rule(args.code, args.lot)
     res = size_position(args.capital, args.entry, stop, args.risk_pct, args.max_position_pct, rule)
-    data = {k: v for k, v in res.items() if k != "warnings"}
+    data = {k: v for k, v in res.items() if k not in ("warnings", "profits")}
     code = ac.norm_code(args.code)[0] if args.code else None
-    ac.emit(SKILL, "仓位与止损计算", _sections(data, code, args.max_position_pct), data, as_of=ac.today_cn(),
+    ac.emit(SKILL, "仓位与止损计算", _sections(res, code, args.max_position_pct), data, as_of=ac.today_cn(),
             params=vars(args), output_dir=args.output_dir, key=code, warnings=res["warnings"], offline=True)
     return 0
 

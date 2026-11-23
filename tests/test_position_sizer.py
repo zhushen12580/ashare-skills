@@ -104,9 +104,55 @@ def test_capped(tmp_path):
     assert (d["shares"], d["capped_by"]) == (1000, "max_position_pct")
 
 
+def test_target_profit_uses_full_precision(tmp_path, capsys):
+    # 每股风险 0.1234567 有 7 位小数，按取整到 6 位的值乘股数，1R 盈利会和最大亏损差出几十元
+    d = _data(tmp_path, "--capital", "1000000000", "--entry", "1.2345678", "--stop", "1.1111111")
+    md = capsys.readouterr().out
+    assert d["max_loss"] == 9999992.7 and "| 1R | 1.36 | 9,999,992.70 元 |" in md
+    assert "| 3R | 1.60 | 29,999,978.10 元 |" in md
+
+
 def test_stop_pct(tmp_path):
     d = _data(tmp_path, "--capital", "100000", "--entry", "10", "--stop-pct", "5")
     assert d["stop"] == 9.5 and d["shares"] == 2000
+
+
+@pytest.mark.parametrize("capital,entry,pct,stop,shares", [("70000", "10", "7", "9.3", 1000),
+                                                       ("66000", "3.3", "10", "2.97", 2000)])
+def test_stop_pct_equals_explicit_stop(tmp_path, capital, entry, pct, stop, shares):
+    # 浮点下 10 × (1 − 0.07) = 9.299999…，每股风险略大于 0.7，会少算一手
+    base = ["--capital", capital, "--entry", entry, "--code", "688001"]
+    by_pct, by_stop = _data(tmp_path / "pct", *base, "--stop-pct", pct), _data(tmp_path / "stop", *base, "--stop", stop)
+    assert by_pct["stop"] == float(stop) and by_pct["shares"] == by_stop["shares"] == shares
+
+
+def test_stop_pct_story_lot(tmp_path):
+    d = _data(tmp_path, "--capital", "70000", "--entry", "10", "--stop-pct", "7")
+    assert (d["stop"], d["shares"], d["max_loss"]) == (9.3, 1000, 700.0)
+
+
+@pytest.mark.parametrize("args,msg", [
+    (["--capital", "1e40", "--entry", "10", "--stop", "9"], "资金不能超过"),
+    (["--capital", "1000000000001", "--entry", "10", "--stop", "9"], "资金不能超过"),
+    (["--capital", "100000", "--entry", "0.0009", "--stop", "0.0001", "--code", "00700", "--lot", "100"], "买入价必须在"),
+    (["--capital", "100000", "--entry", "0.009", "--stop", "0.001"], "买入价必须在 0.01 到"),
+    (["--capital", "100000", "--entry", "1e-300", "--stop", "1e-301"], "买入价必须在"),
+    (["--capital", "100000", "--entry", "1000001", "--stop", "9"], "买入价必须在"),
+])
+def test_out_of_range_rejected(tmp_path, capsys, args, msg):
+    assert ps.main([*args, "--output-dir", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert msg in err and "Traceback" not in err and not list(tmp_path.iterdir())
+
+
+def test_range_limits_accepted(tmp_path):
+    d = _data(tmp_path / "a", "--capital", "1000000000000", "--entry", "0.01", "--stop", "0.005", "--code", "688001")
+    assert (d["shares"], d["capped_by"]) == (2000000000000, None)
+    d = _data(tmp_path / "hk", "--capital", "100000", "--entry", "0.001", "--stop", "0.0006", "--code", "00700",
+              "--lot", "1000")
+    assert (d["shares"], d["targets"]["r1"]) == (2500000, 0.001)
+    d = _data(tmp_path / "b", "--capital", "1000000000000", "--entry", "1000000", "--stop", "999999.999")
+    assert (d["shares"], d["capped_by"]) == (1000000, "capital")
 
 
 @pytest.mark.parametrize("args", [

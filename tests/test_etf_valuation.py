@@ -122,7 +122,7 @@ def test_dropna_date_filter_and_leap_day(replay_copy, tmp_path):
     assert d["window"] == {"start": "2014-02-28", "end": "2024-02-29", "years": 10.0}
     assert d["pe_percentile"] == 66.67 and d["pe_stats"] == {"min": 11.0, "median": 12.0, "max": 13.0}
     assert d["status"] == "适中" and not any("不足" in w for w in doc["warnings"])
-    # PB 截到 PE 的日期（不是 --date），日期不一致时给出提示
+    # PB 同样截到 --date，与 PE 的日期不一致时给出提示
     pb_day, pb = [(r["日期"], float(r["市净率"])) for r in csv_rows(DEMO / "index_pb__000300.csv")
                   if r["日期"] <= "2024-02-29"][-1]
     assert d["pb"] == pb and f"PB 数据截至 {pb_day}，早于 PE 数据日期 2024-02-29" in doc["warnings"]
@@ -146,14 +146,27 @@ def test_bad_args(demo, tmp_path, argv):
     assert not (tmp_path / "out").exists()
 
 
-def test_pb_aligned_to_pe_date(replay_copy, tmp_path):
+def test_pb_uses_requested_cutoff(replay_copy, tmp_path):
     pe = (DEMO / "index_pe__000300.csv").read_text(encoding="utf-8").splitlines(keepends=True)
     replay_copy(files={"index_pe__000300.csv": "".join(pe[:-2])})  # PE 截至 2026-10-23，PB 截至 2026-11-20
     assert ev.main(["--code", "510300", "--date", "20261120", "--output-dir", str(tmp_path / "out")]) == 0
     doc = read_only_json(tmp_path / "out", PREFIX)
     pb = {r["日期"]: float(r["市净率"]) for r in csv_rows(DEMO / "index_pb__000300.csv")}
-    assert doc["as_of"] == "2026-10-23" and doc["data"]["pb"] == pb["2026-10-23"] != pb["2026-11-20"]
-    assert not any("PB 数据截至" in w for w in doc["warnings"])
+    assert doc["as_of"] == "2026-10-23" and doc["data"]["pb"] == pb["2026-11-20"] != pb["2026-10-23"]
+    assert "PB 数据截至 2026-11-20，晚于 PE 数据日期 2026-10-23" in doc["warnings"]
+
+
+def test_newer_pb_inside_window_counted(tmp_path, monkeypatch):
+    fx = tmp_path / "fx"
+    fx.mkdir()
+    (fx / "index_pe__000300.csv").write_text("日期,滚动市盈率\n2025-11-20,15\n2026-11-19,20\n", encoding="utf-8")
+    (fx / "index_pb__000300.csv").write_text("日期,市净率\n2025-11-19,1\n2026-11-19,3\n2026-11-20,2\n", encoding="utf-8")
+    monkeypatch.setenv(ev.ac.FIXTURES_ENV, str(fx))
+    assert ev.main(["--code", "510300", "--date", "20261120", "--years", "1", "--output-dir", str(tmp_path / "out")]) == 0
+    doc = read_only_json(tmp_path / "out", PREFIX)
+    d = doc["data"]
+    assert doc["as_of"] == "2026-11-19" and (d["pe_ttm"], d["pe_percentile"]) == (20.0, 100.0)
+    assert (d["pb"], d["pb_percentile"], d["pb_stats"]) == (2.0, 50.0, {"min": 2.0, "median": 2.5, "max": 3.0})
 
 
 def test_window_anchored_to_cutoff(demo, tmp_path):
