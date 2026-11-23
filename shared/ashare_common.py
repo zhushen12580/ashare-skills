@@ -1,11 +1,13 @@
 """ashare-skills 公共模块（唯一源文件，由 tools/sync_common.py 复制到各技能的 scripts/）。"""
 
 import argparse
+import io
 import json
 import math
 import os
 import re
 import sys
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -154,3 +156,81 @@ def run(main_fn, argv: list[str] | None = None) -> int:
     except SystemExit as e:
         return e.code or 0
     return 0 if rc is None else rc
+
+
+# 以下函数需要 pandas，在函数内延迟导入；akshare 只在实时模式导入
+ALIASES = {
+    "trade_calendar": ["calendar_trade_date_hist_sina", "tool_trade_date_hist_sina"],
+    "a_spot": ["stock_zh_a_spot_em"], "index_spot": ["stock_zh_index_spot_em"],
+    "sector_flow_rank": ["stock_fund_flow_sector_rank_em", "stock_sector_fund_flow_rank"],
+    "hsgt_hist": ["stock_hsgt_hist_em"], "hsgt_summary": ["stock_hsgt_fund_flow_summary_em"],
+    "zt_pool": ["stock_zt_pool_em"], "zt_broken": ["stock_zt_pool_zbgc_em"],
+    "zt_down": ["stock_zt_pool_dtgc_em"], "zt_previous": ["stock_zt_pool_previous_em"],
+    "a_hist": ["stock_zh_a_hist_em", "stock_zh_a_hist"], "hk_hist": ["stock_hk_hist_em", "stock_hk_hist"],
+    "dividend_plan": ["stock_fhps_em"], "report_schedule": ["stock_yysj_em"],
+    "earnings_forecast": ["stock_yjyg_em"], "index_pe": ["stock_index_pe_lg"], "index_pb": ["stock_index_pb_lg"],
+}
+DEFAULT_KWARGS = {"index_spot": {"symbol": "沪深重要指数"}, "report_schedule": {"symbol": "沪深A股"}}
+
+
+def fetch(name: str, key: str | None = None, **kwargs):
+    import pandas as pd
+
+    if name not in ALIASES or (key is not None and not re.fullmatch(r"[A-Za-z0-9-]+", key)):
+        raise ValueError(f"fetch 参数错误：name={name!r}, key={key!r}")
+    if (d := replay_dir()) is not None:
+        path = d / (f"{name}__{key}.csv" if key else f"{name}.csv")
+        if not path.is_file():
+            raise DataError(f"回放文件不存在：{path}")
+        try:
+            return pd.read_csv(path, dtype=str, encoding="utf-8-sig")
+        except ValueError as e:  # 含 ParserError、EmptyDataError、UnicodeDecodeError
+            raise DataError(f"回放文件无法解析：{path}：{e}") from e
+
+    import akshare as ak
+
+    func_name = next((n for n in ALIASES[name] if hasattr(ak, n)), None)
+    if func_name is None:
+        raise DataError(f"akshare 中找不到 {name} 对应的函数（尝试过：{'、'.join(ALIASES[name])}），"
+                        "请升级：pip install -U akshare")
+    args = {**DEFAULT_KWARGS.get(name, {}), **kwargs}
+    for attempt in range(3):
+        try:
+            df = getattr(ak, func_name)(**args)
+            break
+        except Exception as e:
+            if attempt == 2:
+                raise DataError(f"{name}（{func_name}）请求失败：{type(e).__name__}: {e}") from e
+            time.sleep(attempt + 1)
+    if not isinstance(df, pd.DataFrame):
+        raise DataError(f"{name}（{func_name}）返回的不是表格：{type(df).__name__}")
+    if df.columns.empty:
+        return pd.DataFrame()
+    return pd.read_csv(io.StringIO(df.to_csv(index=False)), dtype=str)  # 与回放模式的类型保持一致
+
+
+def to_num(series):
+    import pandas as pd
+    return pd.to_numeric(series, errors="coerce")
+
+
+def to_date(series):
+    import pandas as pd
+    return pd.to_datetime(series, errors="coerce").dt.date
+
+
+def find_col(df, suffix: str) -> str:
+    if suffix in df.columns:
+        return suffix
+    col = next((c for c in df.columns if str(c).endswith(suffix)), None)
+    if col is None:
+        raise DataError(f"数据中找不到以「{suffix}」结尾的列，现有列：{'、'.join(map(str, df.columns))}")
+    return col
+
+
+def latest_trade_date(on_or_before: date) -> date:
+    df = fetch("trade_calendar")
+    days = [d for d in to_date(df[find_col(df, "trade_date")]) if not _na(d) and d <= on_or_before]
+    if not days:
+        raise DataError(f"交易日历中没有 {on_or_before} 及之前的交易日")
+    return max(days)

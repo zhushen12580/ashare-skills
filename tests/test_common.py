@@ -3,8 +3,10 @@ import json
 import re
 import subprocess
 import sys
+import types
 from datetime import date
 
+import pandas as pd
 import pytest
 from conftest import ROOT
 
@@ -159,3 +161,140 @@ def test_import_is_stdlib_only():
             "print('pandas' in sys.modules, 'akshare' in sys.modules)")
     r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)
     assert r.stdout.strip() == "False False"
+
+
+def test_fetch_replay_keeps_strings(tmp_path, monkeypatch):
+    (tmp_path / "a_hist__600519.csv").write_text("日期,代码,收盘\n2026-11-20,000001,10.50\n", encoding="utf-8")
+    monkeypatch.setenv(ac.FIXTURES_ENV, str(tmp_path))
+    monkeypatch.setitem(sys.modules, "akshare", None)  # 回放模式下一旦 import akshare 就会报错
+    df = ac.fetch("a_hist", "600519")
+    assert df.loc[0, "代码"] == "000001" and df.loc[0, "收盘"] == "10.50"
+
+
+def test_fetch_replay_without_key(tmp_path, monkeypatch):
+    (tmp_path / "a_spot.csv").write_text("﻿代码,最新价\n600519,-\n", encoding="utf-8")
+    monkeypatch.setenv(ac.FIXTURES_ENV, str(tmp_path))
+    df = ac.fetch("a_spot")
+    assert list(df.columns) == ["代码", "最新价"] and df.loc[0, "代码"] == "600519" and df.loc[0, "最新价"] == "-"
+
+
+def test_fetch_replay_missing_file(tmp_path, monkeypatch):
+    monkeypatch.setenv(ac.FIXTURES_ENV, str(tmp_path))
+    with pytest.raises(ac.DataError, match="回放文件不存在") as ei:
+        ac.fetch("zt_pool", "20261120")
+    assert "zt_pool__20261120.csv" in str(ei.value)
+
+
+def test_fetch_replay_unparsable_file(tmp_path, monkeypatch):
+    (tmp_path / "a_spot.csv").write_text("", encoding="utf-8")
+    monkeypatch.setenv(ac.FIXTURES_ENV, str(tmp_path))
+    with pytest.raises(ac.DataError, match="回放文件无法解析"):
+        ac.fetch("a_spot")
+
+
+def test_fetch_rejects_bad_key_and_name():
+    for key in ["../x", "a b", "", "a_b"]:
+        with pytest.raises(ValueError):
+            ac.fetch("a_hist", key)
+    with pytest.raises(ValueError):
+        ac.fetch("nope")
+
+
+def _fake_ak(monkeypatch, **funcs):
+    monkeypatch.setitem(sys.modules, "akshare", types.SimpleNamespace(**funcs))
+
+
+def test_fetch_live_uses_first_existing_alias(monkeypatch):
+    calls = []
+
+    def fake(**kw):
+        calls.append(kw)
+        return pd.DataFrame({"代码": ["000001"], "收盘": [10.5]})
+
+    _fake_ak(monkeypatch, stock_zh_a_hist=fake)
+    df = ac.fetch("a_hist", "600519", symbol="600519")
+    assert calls == [{"symbol": "600519"}] and df.loc[0, "代码"] == "000001" and df.loc[0, "收盘"] == "10.5"
+
+    _fake_ak(monkeypatch, stock_zh_a_hist_em=lambda **kw: pd.DataFrame({"x": ["em"]}), stock_zh_a_hist=fake)
+    assert ac.fetch("a_hist").loc[0, "x"] == "em" and len(calls) == 1
+
+
+def test_fetch_live_default_kwargs(monkeypatch):
+    calls = []
+    _fake_ak(monkeypatch, stock_zh_index_spot_em=lambda **kw: calls.append(kw) or pd.DataFrame({"a": [1]}))
+    ac.fetch("index_spot")
+    ac.fetch("index_spot", symbol="上证系列指数")
+    assert calls == [{"symbol": "沪深重要指数"}, {"symbol": "上证系列指数"}]
+
+
+def test_fetch_live_retries(monkeypatch):
+    sleeps, n = [], {"calls": 0}
+    monkeypatch.setattr(ac.time, "sleep", sleeps.append)
+
+    def flaky(**kw):
+        n["calls"] += 1
+        if n["calls"] < 3:
+            raise ConnectionError("断了")
+        return pd.DataFrame({"a": [1]})
+
+    _fake_ak(monkeypatch, stock_zh_a_spot_em=flaky)
+    assert ac.fetch("a_spot").loc[0, "a"] == "1" and sleeps == [1, 2] and n["calls"] == 3
+
+    sleeps.clear()
+
+    def broken(**kw):
+        raise ConnectionError("断了")
+
+    _fake_ak(monkeypatch, stock_zh_a_spot_em=broken)
+    with pytest.raises(ac.DataError, match=r"a_spot（stock_zh_a_spot_em）请求失败：ConnectionError: 断了"):
+        ac.fetch("a_spot")
+    assert sleeps == [1, 2]
+
+
+def test_fetch_live_bad_return(monkeypatch):
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    _fake_ak(monkeypatch, stock_zh_a_spot_em=lambda **kw: None)
+    with pytest.raises(ac.DataError, match="a_spot"):
+        ac.fetch("a_spot")
+    _fake_ak(monkeypatch, stock_zh_a_spot_em=lambda **kw: pd.DataFrame())
+    df = ac.fetch("a_spot")
+    assert df.empty and len(df.columns) == 0
+
+
+def test_fetch_live_missing_function(monkeypatch):
+    _fake_ak(monkeypatch)
+    with pytest.raises(ac.DataError, match="akshare") as ei:
+        ac.fetch("a_hist")
+    assert "stock_zh_a_hist_em" in str(ei.value) and "pip install -U akshare" in str(ei.value)
+
+
+def test_fetch_live_without_akshare(monkeypatch):
+    monkeypatch.setitem(sys.modules, "akshare", None)
+    with pytest.raises(ImportError):
+        ac.fetch("a_spot")
+
+
+def test_to_num_and_to_date():
+    s = ac.to_num(pd.Series(["1.5", "-", None, "3"]))
+    assert s[0] == 1.5 and pd.isna(s[1]) and pd.isna(s[2]) and s[3] == 3.0
+    d = ac.to_date(pd.Series(["2026-11-20", None, "bad"]))
+    assert d[0] == date(2026, 11, 20) and type(d[0]) is date and pd.isna(d[1]) and pd.isna(d[2])
+    assert ac.to_date(pd.Series(["20261121"]))[0] == date(2026, 11, 21)
+
+
+def test_find_col():
+    df = pd.DataFrame(columns=["序号", "名称", "今日主力净流入-净额", "今日超大单净流入-净额"])
+    assert ac.find_col(df, "主力净流入-净额") == "今日主力净流入-净额"
+    assert ac.find_col(pd.DataFrame(columns=["今日涨跌幅", "涨跌幅"]), "涨跌幅") == "涨跌幅"
+    with pytest.raises(ac.DataError, match="成交额"):
+        ac.find_col(df, "成交额")
+
+
+def test_latest_trade_date(tmp_path, monkeypatch):
+    (tmp_path / "trade_calendar.csv").write_text("trade_date\n2026-11-19\n2026-11-20\n2026-11-23\n",
+                                                 encoding="utf-8")
+    monkeypatch.setenv(ac.FIXTURES_ENV, str(tmp_path))
+    assert ac.latest_trade_date(date(2026, 11, 22)) == date(2026, 11, 20)
+    assert ac.latest_trade_date(date(2026, 11, 20)) == date(2026, 11, 20)
+    with pytest.raises(ac.DataError, match="2020-01-01"):
+        ac.latest_trade_date(date(2020, 1, 1))
