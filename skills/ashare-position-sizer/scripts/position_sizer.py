@@ -40,13 +40,16 @@ def size_position(capital: float, entry: float, stop: float, risk_pct: float, ma
     _check(risk_per_share > 0, "仅支持做多：止损价必须低于买入价")
 
     risk_budget = capital * risk_pct / 100
-    raw = risk_budget / risk_per_share
-    cap = capital * max_position_pct / 100 / entry
+    # 股数按用户输入的十进制值精确计算：二进制浮点下 3600 / (4.07 - 4.02) = 71999.999…，会少算一股
+    dec = {k: Decimal(repr(v)) for k, v in
+           (("capital", capital), ("entry", entry), ("stop", stop), ("risk", risk_pct), ("max", max_position_pct))}
+    raw = dec["capital"] * dec["risk"] / 100 / (dec["entry"] - dec["stop"])
+    cap = dec["capital"] * dec["max"] / 100 / dec["entry"]
     capped_by = None
     if raw > cap:
         raw = cap
         capped_by = "capital" if max_position_pct == 100 else "max_position_pct"
-    shares = math.floor(raw / rule["step"] + 1e-9) * rule["step"]  # 1e-9 防止浮点误差少算一手
+    shares = int(raw // rule["step"]) * rule["step"]
     warnings = []
     if shares < rule["min"]:
         shares = 0

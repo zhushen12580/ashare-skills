@@ -84,6 +84,13 @@ def test_max_loss_within_budget(tmp_path, entry, stop, risk_pct):
     assert (d["shares"] + 100) * (float(entry) - float(stop)) > d["risk_budget"] or d["capped_by"]
 
 
+@pytest.mark.parametrize("capital,shares", [("360000", 72000), ("1000000000", 200000000)])
+def test_float_noise_does_not_lose_a_share(tmp_path, capital, shares):
+    # 4.07 - 4.02 在二进制浮点里略大于 0.05，3600 / 它 = 71999.999…，按 1 股递增时不能因此少算一股
+    d = _data(tmp_path, "--capital", capital, "--entry", "4.07", "--stop", "4.02", "--code", "688001")
+    assert (d["shares"], d["capped_by"]) == (shares, None)
+
+
 def test_tiny_risk_is_valid(tmp_path):
     d = _data(tmp_path, "--capital", "100000", "--entry", "10", "--stop", "9.99999")
     assert (d["shares"], d["capped_by"], d["max_loss"]) == (10000, "capital", 0.1)
