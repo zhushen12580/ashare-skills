@@ -10,3 +10,8 @@ venv/
 coverage/
 test-results/
 playwright-report/
+reports/
+out/
+trade_journal.csv
+.coverage
+.ruff_cache/
