@@ -334,6 +334,17 @@ def test_unrepresentable_payoff_ratio_flagged(tmp_path, capsys):
     assert "盈亏比超出可表示范围" in md and "盈亏比：-" in md and "## 当前持仓" in md
 
 
+def test_unrepresentable_pnl_pct_flagged(tmp_path, capsys):
+    j = tmp_path / "tiny.csv"
+    j.write_text("date,code,side,price,qty,fee,note\n2026-11-01,000001,buy,5e-324,1,0,\n"
+                 "2026-11-02,000001,sell,1,1,0,\n", encoding="utf-8")
+    assert tj.main(["report", "--journal", str(j), "--output-dir", str(tmp_path / "out")]) == 0
+    doc = read_only_json(tmp_path / "out", PREFIX)
+    assert doc["data"]["closed"][0]["pnl_pct"] is None and doc["data"]["summary"]["total_pnl"] == 1.0
+    assert "2026-11-02 卖出 000001 的盈亏率超出可表示范围（成本接近 0），记为不可用" in doc["warnings"]
+    assert "inf" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("body, line", [
     ("2026-11-20,000001,buy,10,100,0," + "x" * 131073 + "\n", 2),  # 超过 csv 模块的字段长度上限
     ('2026-11-20,000001,buy,10,100,0,"unterminated\n2026-11-21,000001,sell,20,100,0,ok\n', 2),  # 引号不成对会吞掉后面的行

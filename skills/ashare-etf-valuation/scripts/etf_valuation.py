@@ -74,12 +74,12 @@ def _start(end: date, years: int) -> date:
         return end.replace(year=end.year - years, day=28)
 
 
-def _window(rows: list[tuple[date, float]], start: date, end: date, years: int) -> tuple[dict, list[str]]:
-    """PE 的统计窗口；PE 历史不够长时从第一条 PE 开始。"""
+def _window(rows: list[tuple[date, float]], start: date, end: date, years: int, label: str) -> tuple[dict, list[str]]:
+    """PE、PB 各自的统计窗口；历史不够长时从该指标的第一条数据开始。"""
     first, last = rows[0][0], rows[-1][0]
     warnings = []
     if first > start:
-        warnings.append(f"历史数据仅 {(last - first).days / 365.25:.1f} 年，不足 {years} 年，已按全部历史计算")
+        warnings.append(f"{label} 历史数据仅 {(last - first).days / 365.25:.1f} 年，不足 {years} 年，已按全部历史计算")
         start = first
     return {"start": start, "end": end, "years": round((end - start).days / 365.25, 1)}, warnings
 
@@ -93,13 +93,16 @@ def _sections(d: dict) -> list[tuple[str, str]]:
         f"- PB：{pb}",
         f"- 估值状态：{d['status']}（按 PE 分位：低于 30% 为低估，30%–70% 为适中，高于 70% 为高估）",
     ])
-    w = d["window"]
+    def span(w: dict) -> str:
+        return f"{w['start']} 至 {w['end']}（{w['years']} 年）"
+
+    windows = f"PE {span(d['window'])}" + (f"；PB {span(d['pb_window'])}" if d["pb_window"] else "")
     rows = [["PE（TTM）", d["pe_ttm"], d["pe_percentile"], d["pe_stats"]]]
     rows.append(["PB", d["pb"], d["pb_percentile"], d["pb_stats"] or {}])
     table = ac.md_table(["指标", "当前值", "历史分位", "最小值", "中位数", "最大值"],
                         [[name, ac.fmt_num(cur), ac.fmt_pct(p), *(ac.fmt_num(s.get(k)) for k in ("min", "median", "max"))]
                          for name, cur, p, s in rows])
-    history = f"统计窗口：{w['start']} 至 {w['end']}（{w['years']} 年）；分位 = 窗口内不高于当前值的样本数 / 样本总数 × 100\n\n{table}"
+    history = f"统计窗口：{windows}；分位 = 窗口内不高于当前值的样本数 / 样本总数 × 100\n\n{table}"
     return [("估值概览", overview), ("历史区间", history)]
 
 
@@ -120,22 +123,22 @@ def _main(argv: list[str] | None) -> int:
     pe_rows = _series("index_pe", index_name, index_code, "滚动市盈率", end)
     as_of = pe_rows[-1][0]
     start = _start(end, args.years)
-    window, warnings = _window(pe_rows, start, end, args.years)
+    window, warnings = _window(pe_rows, start, end, args.years, "PE")
     pe_ttm, pe_p, pe_stats = _measure(pe_rows, window["start"])
     try:
         pb_rows = _series("index_pb", index_name, index_code, "市净率", end)  # 与 PE 一样截到 --date
-        pb, pb_p, pb_stats = _measure(pb_rows, start)  # 按请求的窗口取样，不受 PE 历史长短影响
-        if (pb_start := max(start, pb_rows[0][0])) != window["start"]:
-            warnings.append(f"PB 统计窗口为 {pb_start} 至 {end}，与 PE 的统计窗口不同（两者历史长度不同）")
+        pb_window, pb_warnings = _window(pb_rows, start, end, args.years, "PB")  # 不受 PE 历史长短影响
+        pb, pb_p, pb_stats = _measure(pb_rows, pb_window["start"])
+        warnings += pb_warnings
         if (pb_day := pb_rows[-1][0]) != as_of:
             warnings.append(f"PB 数据截至 {pb_day}，{'早' if pb_day < as_of else '晚'}于 PE 数据日期 {as_of}")
     except ac.DataError as e:
-        pb = pb_p = pb_stats = None
+        pb = pb_p = pb_stats = pb_window = None
         warnings.append(f"PB {NA}：{e}")
     data = {"etf_code": etf_code, "index": index_name, "index_code": index_code, "pe_ttm": pe_ttm,
             "pe_percentile": round(pe_p, 2), "pb": pb,
             "pb_percentile": None if pb_p is None else round(pb_p, 2), "status": valuation_status(pe_p),
-            "window": window, "pe_stats": pe_stats, "pb_stats": pb_stats}
+            "window": window, "pb_window": pb_window, "pe_stats": pe_stats, "pb_stats": pb_stats}
     ac.emit(SKILL, "ETF 估值分位", _sections(data), data, as_of=as_of, params=vars(args),
             output_dir=args.output_dir, key=etf_code or index_code, warnings=warnings)
     return 0

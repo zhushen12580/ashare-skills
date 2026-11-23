@@ -12,7 +12,7 @@ SKILL = "ashare-position-sizer"
 RISK_NOTE = "T+1 与跌停限制下可能无法按止损价卖出，实际亏损可能大于计算值"
 MAX_CAPITAL = 1e12  # 上限保证股数不超过 1e15，十进制取整不会超出精度，浮点金额也能精确到分
 MAX_PRICE = 1e6
-MAX_DECIMALS = 1000  # 只防 1e-999999999 这类输入把精确分数计算拖住，正常输入远达不到
+MAX_EXPONENT = 1000  # 只防 1e-999999999、1e999999999 这类输入把精确分数计算拖住，正常输入远达不到
 
 
 def _check(ok: bool, msg: str) -> None:
@@ -28,8 +28,10 @@ def _num(s: str) -> Decimal:
         d = None
     if d is None or not d.is_finite():
         raise argparse.ArgumentTypeError(f"不是有效的数字：{s}")
-    if d.as_tuple().exponent < -MAX_DECIMALS:
-        raise argparse.ArgumentTypeError(f"小数位数不能超过 {MAX_DECIMALS} 位：{s}")
+    if d.as_tuple().exponent < -MAX_EXPONENT:
+        raise argparse.ArgumentTypeError(f"小数位数不能超过 {MAX_EXPONENT} 位：{s}")
+    if d.as_tuple().exponent > MAX_EXPONENT:
+        raise argparse.ArgumentTypeError(f"数字过大：{s}")
     return d
 
 

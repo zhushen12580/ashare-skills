@@ -101,11 +101,12 @@ def test_input_precision_kept(tmp_path, entry, shares):
 
 @pytest.mark.parametrize("args", [["--entry", "10." + "0" * 1000 + "1", "--stop", "9.5"],
                                   ["--entry", "10", "--stop", "9.5", "--risk-pct", "1e-999999999"],
-                                  ["--entry", "10", "--stop", "sNaN"], ["--entry", "10", "--stop", "abc"]])
+                                  ["--entry", "10", "--stop", "sNaN"], ["--entry", "10", "--stop", "abc"],
+                                  ["--entry", "1e100000000", "--stop-pct", "5"]])
 def test_unsupported_precision_rejected(tmp_path, capsys, args):
     assert ps.main(["--capital", "100000", *args, "--output-dir", str(tmp_path)]) == 2
     err = capsys.readouterr().err
-    assert ("小数位数不能超过 1000 位" in err or "不是有效的数字" in err) and "Traceback" not in err
+    assert any(m in err for m in ("小数位数不能超过 1000 位", "不是有效的数字", "数字过大")) and "Traceback" not in err
 
 
 def test_tiny_risk_is_valid(tmp_path):

@@ -88,7 +88,8 @@ def test_159919_same_index(demo, tmp_path):
 def test_short_history_warning(demo, tmp_path):
     assert ev.main(["--code", "510300", "--years", "15", "--output-dir", str(tmp_path)]) == 0
     doc = read_only_json(tmp_path, PREFIX)
-    assert [w for w in doc["warnings"] if "不足 15 年" in w] == ["历史数据仅 10.0 年，不足 15 年，已按全部历史计算"]
+    assert [w for w in doc["warnings"] if "不足 15 年" in w] == [f"{m} 历史数据仅 10.0 年，不足 15 年，已按全部历史计算"
+                                                                for m in ("PE", "PB")]
     window = doc["data"]["window"]
     assert window["start"] == "2016-11-04" and window["years"] < 15
 
@@ -121,7 +122,8 @@ def test_dropna_date_filter_and_leap_day(replay_copy, tmp_path):
     assert doc["as_of"] == "2024-02-29" and d["pe_ttm"] == 12.0
     assert d["window"] == {"start": "2014-02-28", "end": "2024-02-29", "years": 10.0}
     assert d["pe_percentile"] == 66.67 and d["pe_stats"] == {"min": 11.0, "median": 12.0, "max": 13.0}
-    assert d["status"] == "适中" and not any("不足" in w for w in doc["warnings"])
+    assert d["status"] == "适中" and not any(w.startswith("PE 历史数据仅") for w in doc["warnings"])
+    assert any(w.startswith("PB 历史数据仅 ") and "不足 10 年" in w for w in doc["warnings"])  # demo 的 PB 从 2016 年起
     # PB 同样截到 --date，与 PE 的日期不一致时给出提示
     pb_day, pb = [(r["日期"], float(r["市净率"])) for r in csv_rows(DEMO / "index_pb__000300.csv")
                   if r["日期"] <= "2024-02-29"][-1]
@@ -181,7 +183,10 @@ def test_short_pe_history_does_not_cut_pb(tmp_path, monkeypatch):
     doc = read_only_json(tmp_path / "out", PREFIX)
     d = doc["data"]
     assert (d["pe_percentile"], d["window"]["start"]) == (50.0, "2026-06-01")
-    assert "PB 统计窗口为 2026-01-01 至 2026-11-22，与 PE 的统计窗口不同（两者历史长度不同）" in doc["warnings"]
+    assert d["pb_window"] == {"start": "2026-01-01", "end": "2026-11-22", "years": 0.9}
+    assert "PB 历史数据仅 0.9 年，不足 1 年，已按全部历史计算" in doc["warnings"]
+    md = (tmp_path / "out" / "ashare-etf-valuation_510300_20261120.md").read_text(encoding="utf-8")
+    assert "统计窗口：PE 2026-06-01 至 2026-11-22（0.5 年）；PB 2026-01-01 至 2026-11-22（0.9 年）" in md
     assert (d["pb"], d["pb_percentile"], d["pb_stats"]) == (1.5, 66.67, {"min": 1.0, "median": 1.5, "max": 2.0})
 
 

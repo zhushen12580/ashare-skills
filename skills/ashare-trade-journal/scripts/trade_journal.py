@@ -36,10 +36,10 @@ def _cents(x: Fraction | None) -> float | None:
     return (cents if x >= 0 else -cents) / 100
 
 
-def _ratio(win: Fraction, loss: Fraction) -> float | None:
-    """平均亏损极小时（例如价格 1e-320），盈亏比超出浮点范围，记为 None，由 _report 提示。"""
+def _ratio(num: Fraction, den: Fraction) -> float | None:
+    """分母极小时（例如价格 1e-320），盈亏比、盈亏率超出浮点范围，记为 None，由 _report 提示。"""
     try:
-        return _cents(win / abs(loss))
+        return _cents(num / den)
     except OverflowError:
         return None
 
@@ -138,7 +138,7 @@ def summarize(closed: list[dict]) -> dict:
     out = {"currency": next(iter(currencies)) if len(currencies) == 1 else None,
            "trades": len(pnls), "wins": len(wins), "losses": len(losses), "win_rate": ac.pct(len(wins), len(pnls)),
            "total_pnl": _cents(sum(pnls)), "avg_win": _cents(avg_win), "avg_loss": _cents(avg_loss),
-           "payoff_ratio": _ratio(avg_win, avg_loss) if wins and losses else None,
+           "payoff_ratio": _ratio(avg_win, abs(avg_loss)) if wins and losses else None,
            "max_loss": _cents(min(losses, default=None))}
     return {**out, **dict.fromkeys(MONEY_FIELDS)} if len(currencies) > 1 else out
 
@@ -157,7 +157,7 @@ def _by_code(closed: list[dict]) -> list[dict]:
 
 def _rounded(c: dict) -> dict:
     return {**c, "cost": _cents(c["cost"]), "proceeds": _cents(c["proceeds"]), "pnl": _cents(c["pnl"]),
-            "pnl_pct": ac.pct(float(c["pnl"]), float(c["cost"]))}
+            "pnl_pct": _ratio(c["pnl"] * 100, c["cost"])}  # 买入价 > 0，成本不会为 0
 
 
 def _money(x, currency: str | None) -> str:
@@ -234,6 +234,8 @@ def _report(args) -> int:
             "by_code": _by_code(closed), "open_positions": open_positions}
     warnings = [f"{CURRENCY_LABELS[b['currency']]}平仓的盈亏比超出可表示范围（平均亏损接近 0），记为不可用"
                 for b in data["by_currency"] if b["wins"] and b["losses"] and b["payoff_ratio"] is None]
+    warnings += [f"{c['date']} 卖出 {c['code']} 的盈亏率超出可表示范围（成本接近 0），记为不可用"
+                 for c in data["closed"] if c["pnl_pct"] is None]
     ac.emit(SKILL, "交易日志与绩效统计", _sections(data, args.start, args.end), data,
             as_of=args.end or ac.today_cn(), params=vars(args), output_dir=args.output_dir, warnings=warnings,
             offline=True)
