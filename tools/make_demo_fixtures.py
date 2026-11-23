@@ -522,8 +522,37 @@ def build_earnings(out: Path) -> None:
     write_csv(out, "earnings_forecast__20260930.csv", YJYG_COLUMNS, [{"序号": n, **x} for n, x in enumerate(rows, 1)])
 
 
+# ---------- ETF 估值：index_pe（stock_index_pe_lg）与 index_pb（stock_index_pb_lg），沪深300 ----------
+
+INDEX_PE_COLUMNS = ["日期", "指数", "等权静态市盈率", "静态市盈率", "静态市盈率中位数", "等权滚动市盈率", "滚动市盈率",
+                    "滚动市盈率中位数"]
+INDEX_PB_COLUMNS = ["日期", "指数", "市净率", "等权市净率", "市净率中位数"]
+
+
+def build_valuation(out: Path) -> None:
+    """2016-11-04 起每 14 天一行至 2026-11-20（263 行）；滚动市盈率在 [9, 16] 内反射随机游走，市净率跟随 PE 落在 [1.1, 1.8]。"""
+    rng = random.Random(20261127)
+    first = date(2016, 11, 4)
+    pe_rows, pb_rows, pe = [], [], 12.0
+    for i in range((date(2026, 11, 20) - first).days // 14 + 1):
+        pe += rng.gauss(0, 0.35)
+        pe = 32 - pe if pe > 16 else 18 - pe if pe < 9 else pe
+        static = pe * rng.uniform(1.02, 1.08)
+        ew, median = pe * rng.uniform(1.6, 1.9), pe * rng.uniform(1.8, 2.2)
+        pb = min(1.8, max(1.1, 1.1 + (pe - 9) / 7 * 0.7 + rng.gauss(0, 0.03)))
+        day = (first + timedelta(days=14 * i)).isoformat()
+        level = _f(pe * (300 + 3.5 * i * 14 / 365.25))  # 指数点位 = PE × 逐年增长的每股收益
+        pe_rows.append({"日期": day, "指数": level, "等权静态市盈率": _f(ew * static / pe), "静态市盈率": _f(static),
+                        "静态市盈率中位数": _f(median * static / pe), "等权滚动市盈率": _f(ew), "滚动市盈率": _f(pe),
+                        "滚动市盈率中位数": _f(median)})
+        pb_rows.append({"日期": day, "指数": level, "市净率": _f(pb), "等权市净率": _f(pb * rng.uniform(1.3, 1.5)),
+                        "市净率中位数": _f(pb * rng.uniform(1.4, 1.7))})
+    write_csv(out, "index_pe__000300.csv", INDEX_PE_COLUMNS, pe_rows)
+    write_csv(out, "index_pb__000300.csv", INDEX_PB_COLUMNS, pb_rows)
+
+
 BUILDERS = [build_market, build_calendar, build_limit_up, build_sector, build_connect, build_hist, build_dividend,
-            build_earnings]
+            build_earnings, build_valuation]
 
 
 def main(out: Path = DEMO) -> int:
