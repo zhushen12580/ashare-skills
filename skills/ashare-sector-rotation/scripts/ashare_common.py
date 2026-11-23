@@ -9,6 +9,7 @@ import re
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 VERSION = "0.1.0"
@@ -21,6 +22,7 @@ FIXTURES_ENV = "ASHARE_SKILLS_FIXTURES"
 REPLAY_NOTE = "回放模式：数据来自录制样本，非实时行情"
 DATA_SOURCE = "AKShare 公开数据（东方财富、新浪、乐咕乐股等）"
 DATE_RANGE = (date(1990, 1, 1), date(2099, 12, 31))  # 沪深交易所 1990 年开业；范围外的日期做加减会溢出
+MAX_EXPONENT = 1000  # 只防 1e-999999999、1e999999999 这类输入把精确分数计算拖住，正常输入远达不到
 
 
 class UsageError(Exception):
@@ -47,6 +49,44 @@ def parse_date(s: str) -> date:
                 return d
             raise argparse.ArgumentTypeError(f"超出支持的日期范围：{s}（{lo} 至 {hi}）")
     raise argparse.ArgumentTypeError(f"无效日期：{s}（格式为 YYYYMMDD 或 YYYY-MM-DD）")
+
+
+def parse_decimal(s: str) -> Decimal:
+    """按十进制原样读入金额、价格：float 会把 10.0000000000000001 读成 10。"""
+    try:
+        d = Decimal(s)
+    except InvalidOperation:
+        d = None
+    if d is None or not d.is_finite():
+        raise argparse.ArgumentTypeError(f"不是有效的数字：{s}")
+    if d.as_tuple().exponent < -MAX_EXPONENT:
+        raise argparse.ArgumentTypeError(f"小数位数不能超过 {MAX_EXPONENT} 位：{s}")
+    if d.as_tuple().exponent > MAX_EXPONENT:
+        raise argparse.ArgumentTypeError(f"数字过大：{s}")
+    return d
+
+
+_ARGPARSE_ZH = [  # argparse 的英文报错 → 中文，按顺序替换；没覆盖到的句式保留原文
+    (r"^the following arguments are required: ", "缺少必填参数："),
+    (r"^one of the arguments (.+) is required$", r"必须提供以下参数之一：\1"),
+    (r"^unrecognized arguments: ", "无法识别的参数："),
+    (r"^ambiguous option: (\S+) could match ", r"选项 \1 有歧义，可能是："),
+    (r"^argument (\S+): ", r"参数 \1："),
+    (r"invalid choice: (.+) \(choose from (.+)\)$", r"取值 \1 无效，可选：\2"),
+    (r"invalid \S+ value: ", "无效的值："),
+    (r"expected one argument$", "缺少取值"),
+    (r"not allowed with argument ", "不能与以下参数同时使用："),
+]
+
+
+class ArgumentParser(argparse.ArgumentParser):
+    """用法错误用中文写到 stderr，退出码仍为 2（与 argparse 一致）。"""
+
+    def error(self, message: str):
+        for pattern, zh in _ARGPARSE_ZH:
+            message = re.sub(pattern, zh, message)
+        sys.stderr.write(self.format_usage().replace("usage: ", "用法：", 1))
+        self.exit(2, f"错误：{message}\n")
 
 
 def replay_dir() -> Path | None:

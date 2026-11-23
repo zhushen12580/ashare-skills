@@ -92,3 +92,13 @@ def test_bad_days(demo, tmp_path, capsys):
 def test_fixture_south_is_descending():
     dates = [r["日期"] for r in csv_rows(DEMO / "hsgt_hist__south.csv")]
     assert len(dates) == 40 and dates == sorted(dates, reverse=True) and dates[0] == "2026-11-20"
+
+
+def test_streak_uses_unrounded_net(replay_copy, tmp_path, capsys):
+    header = "日期,当日成交净买额,买入成交额,卖出成交额\n"
+    replay_copy(files={"hsgt_hist__south.csv": header + "2026-11-19,-0.003,1,1\n2026-11-20,0.004,1,1\n",
+                       "hsgt_hist__north.csv": header + "2026-11-20,,1,1\n"})
+    assert cf.main(["--date", "20261120", "--output-dir", str(tmp_path / "out")]) == 0
+    sb = read_only_json(tmp_path / "out", PREFIX)["data"]["southbound"]
+    assert sb["streak"] == 1 and [x["net_buy"] for x in sb["daily"]] == [-0.0, 0.0]
+    assert "连续 1 日净买入" in capsys.readouterr().out

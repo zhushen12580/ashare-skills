@@ -193,3 +193,9 @@ def test_alignment_uses_full_precision(replay_copy, tmp_path):
     d = read_only_json(tmp_path, "ashare-technical-analysis_")["data"]
     assert d["ma"] == {"ma5": 10.02, "ma10": 10.01, "ma20": 10.01, "ma60": 10.0}  # 显示值照常取整
     assert d["ma_alignment"] == "多头排列"
+
+
+def test_missing_code_chinese_diagnostic(tmp_path, capsys):
+    assert ta.main(["--output-dir", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert "缺少必填参数：--code" in err and "error:" not in err and "Traceback" not in err

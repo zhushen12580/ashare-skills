@@ -1,6 +1,5 @@
 """A 股财报日历：未来 N 天的预约披露（按日家数与明细），以及同一报告期的业绩预告分布。"""
 
-import argparse
 import re
 import sys
 from collections import Counter
@@ -108,7 +107,7 @@ def _sections(d: dict, codes: list[str] | None, total: int, names: dict[str, str
 
 
 def _main(argv: list[str] | None) -> int:
-    p = argparse.ArgumentParser(description="A 股财报日历：预约披露时间与业绩预告分布")
+    p = ac.ArgumentParser(description="A 股财报日历：预约披露时间与业绩预告分布")
     p.add_argument("--date", type=ac.parse_date, help="参考日 YYYYMMDD，默认今天")
     p.add_argument("--days", type=int, default=14, help="窗口天数（含参考日），默认 14")
     p.add_argument("--codes", help="逗号分隔的自选 A 股代码，例如 600519,000858")

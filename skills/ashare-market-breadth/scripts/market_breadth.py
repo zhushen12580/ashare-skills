@@ -1,6 +1,5 @@
 """A 股大盘宽度：涨跌家数、涨跌幅分布、主要指数（快照接口，不支持历史日期）。"""
 
-import argparse
 import sys
 from bisect import bisect_left, bisect_right
 
@@ -71,7 +70,7 @@ def _sections(d: dict) -> list[tuple[str, str]]:
 
 
 def _main(argv: list[str] | None) -> int:
-    p = argparse.ArgumentParser(description="A 股大盘宽度：涨跌家数、涨跌幅分布、主要指数（快照，不支持历史日期）")
+    p = ac.ArgumentParser(description="A 股大盘宽度：涨跌家数、涨跌幅分布、主要指数（快照，不支持历史日期）")
     p.add_argument("--output-dir", default="reports", help="报告目录，默认 reports")
     args = p.parse_args(argv)
 

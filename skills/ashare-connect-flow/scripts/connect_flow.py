@@ -1,6 +1,5 @@
 """沪深港通资金：南向资金近 N 日净买额、5 日 / 20 日合计与连续天数；北向资金按披露情况如实展示。"""
 
-import argparse
 import sys
 
 import ashare_common as ac
@@ -22,8 +21,11 @@ def streak(values: list[float | None]) -> int:
     return n
 
 
-def _num(x, nd: int = 2) -> float | None:
-    return None if x != x else round(float(x), nd)
+def _num(x, nd: int | None = 2) -> float | None:
+    """nd 为 None 时不舍入。"""
+    if x is None or x != x:
+        return None
+    return float(x) if nd is None else round(float(x), nd)
 
 
 def _sum(values: list[float | None], n: int) -> float | None:
@@ -32,11 +34,11 @@ def _sum(values: list[float | None], n: int) -> float | None:
 
 
 def _hist(key: str, symbol: str, day) -> list[dict]:
-    """按日期升序、只保留不晚于 day 的行；金额单位为亿元。"""
+    """按日期升序、只保留不晚于 day 的行；金额单位为亿元，未舍入（输出时再保留 2 位）。"""
     df = ac.fetch("hsgt_hist", key=key, symbol=symbol)
     dates = ac.to_date(df[ac.find_col(df, "日期")])
     net, buy, sell = (ac.to_num(df[ac.find_col(df, c)]) for c in ("当日成交净买额", "买入成交额", "卖出成交额"))
-    rows = [{"date": d, "net_buy": _num(n), "turnover": _num(b + s)}  # b 或 s 为 NaN 时 turnover 为 None
+    rows = [{"date": d, "net_buy": _num(n, None), "turnover": _num(b + s, None)}  # b 或 s 为 NaN 时为 None
             for d, n, b, s in zip(dates, net, buy, sell) if d == d and d <= day]
     return sorted(rows, key=lambda r: r["date"])
 
@@ -92,7 +94,7 @@ def _sections(d: dict) -> list[tuple[str, str]]:
 
 
 def _main(argv: list[str] | None) -> int:
-    p = argparse.ArgumentParser(description="沪深港通资金：南向资金净买额、合计与连续天数，北向资金披露情况")
+    p = ac.ArgumentParser(description="沪深港通资金：南向资金净买额、合计与连续天数，北向资金披露情况")
     p.add_argument("--date", type=ac.parse_date, help="截止日 YYYYMMDD，默认今天")
     p.add_argument("--days", type=int, default=20, help="每日明细的交易日数，默认 20")
     p.add_argument("--output-dir", default="reports", help="报告目录，默认 reports")
@@ -104,7 +106,8 @@ def _main(argv: list[str] | None) -> int:
     south = _hist("south", "南向资金", day)
     if not south:
         raise ac.DataError(f"截至 {day} 没有南向资金数据")
-    north = _hist("north", "北向资金", day)[-args.days:]
+    north = [{"date": r["date"], "net_buy": _num(r["net_buy"]), "turnover": _num(r["turnover"])}
+             for r in _hist("north", "北向资金", day)[-args.days:]]
     as_of = south[-1]["date"]
     warnings = []
     try:
@@ -112,11 +115,12 @@ def _main(argv: list[str] | None) -> int:
     except ac.DataError as e:
         summary = None
         warnings.append(f"当日概况{NA}：{e}")
-    net = [r["net_buy"] for r in south]
+    raw = [r["net_buy"] for r in south]  # 连续天数按原始净买额的符号计算：0.004 亿元舍入后是 0，但仍是净买入
+    net = [_num(v) for v in raw]
     disclosed = any(r["net_buy"] is not None for r in north)
     data = {"summary": summary,
-            "southbound": {"daily": [{"date": r["date"], "net_buy": r["net_buy"]} for r in south[-args.days:]],
-                           "sum_5d": _sum(net, 5), "sum_20d": _sum(net, 20), "streak": streak(net)},
+            "southbound": {"daily": [{"date": r["date"], "net_buy": _num(r["net_buy"])} for r in south[-args.days:]],
+                           "sum_5d": _sum(net, 5), "sum_20d": _sum(net, 20), "streak": streak(raw)},
             "northbound": {"disclosed": disclosed, "daily": north, "note": "" if disclosed else NORTH_NOTE}}
     ac.emit(SKILL, "沪深港通资金", _sections(data), data, as_of=as_of, params=vars(args), output_dir=args.output_dir,
             warnings=warnings)

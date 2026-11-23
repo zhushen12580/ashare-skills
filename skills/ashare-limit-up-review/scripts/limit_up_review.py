@@ -1,6 +1,5 @@
 """涨停 / 炸板复盘：封板率、连板梯队、行业分布、昨日涨停今日表现（数据源只提供近期交易日）。"""
 
-import argparse
 import sys
 
 import ashare_common as ac
@@ -12,6 +11,7 @@ NA = "数据暂不可用"
 
 def pool_stats(df) -> dict:
     streak = ac.to_num(df[ac.find_col(df, "连板数")])
+    streak = streak.where((streak >= 1) & (streak % 1 == 0))  # inf、小数、0 等无效连板数按缺失处理
     names = df[ac.find_col(df, "名称")].map(lambda n: n if isinstance(n, str) else None)  # 缺失名称 → JSON null
     industries = df[ac.find_col(df, "所属行业")].dropna().value_counts()
     top = sorted(industries.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
@@ -70,7 +70,7 @@ def _sections(d: dict) -> list[tuple[str, str]]:
 
 
 def _main(argv: list[str] | None) -> int:
-    p = argparse.ArgumentParser(description="涨停 / 炸板复盘：封板率、连板梯队、行业分布、昨日涨停今日表现")
+    p = ac.ArgumentParser(description="涨停 / 炸板复盘：封板率、连板梯队、行业分布、昨日涨停今日表现")
     p.add_argument("--date", type=ac.parse_date, help="交易日 YYYYMMDD，默认为不晚于今天的最近一个交易日")
     p.add_argument("--output-dir", default="reports", help="报告目录，默认 reports")
     args = p.parse_args(argv)

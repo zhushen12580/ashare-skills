@@ -1,6 +1,5 @@
 """宽基 / 红利 ETF 估值分位：跟踪指数的滚动市盈率（PE TTM）与市净率在近 N 年中的历史分位。"""
 
-import argparse
 import statistics
 import sys
 from datetime import date
@@ -107,7 +106,7 @@ def _sections(d: dict) -> list[tuple[str, str]]:
 
 
 def _main(argv: list[str] | None) -> int:
-    p = argparse.ArgumentParser(description="ETF 估值分位：跟踪指数的 PE（TTM）/ PB 历史分位")
+    p = ac.ArgumentParser(description="ETF 估值分位：跟踪指数的 PE（TTM）/ PB 历史分位")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--code", help=f"ETF 代码，支持：{'、'.join(ETF_MAP)}")
     g.add_argument("--index", help="指数名称或代码，例如 沪深300、000300")

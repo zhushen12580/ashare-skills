@@ -87,3 +87,21 @@ def test_missing_name_kept_in_ladder(replay_copy, tmp_path, capsys):
     assert lu.main(["--date", "20261120", "--output-dir", str(out)]) == 0
     assert read_only_json(out, PREFIX)["data"]["ladder"] == [{"streak": 2, "count": 2, "names": [None, "甲"]}]
     assert "| 2 板 | 2 | （名称缺失）、甲 |" in capsys.readouterr().out
+
+
+def test_invalid_streak_treated_as_missing(replay_copy, tmp_path):
+    replay_copy(files={"zt_pool__20261120.csv": "连板数,名称,所属行业\ninf,甲,test\n-inf,乙,test\n2.5,丙,test\n"
+                                                  "nan,丁,test\n0,戊,test\n2,己,test\n"})
+    out = tmp_path / "out"
+    assert lu.main(["--date", "20261120", "--output-dir", str(out)]) == 0
+    d = read_only_json(out, PREFIX)["data"]
+    assert (d["limit_up"], d["max_streak"]) == (6, 2)
+    assert d["ladder"] == [{"streak": 2, "count": 1, "names": ["己"]}]
+
+
+def test_only_invalid_streak_ok(replay_copy, tmp_path):
+    replay_copy(files={"zt_pool__20261120.csv": "连板数,名称,所属行业\ninf,Test,Example\n"})
+    out = tmp_path / "out"
+    assert lu.main(["--date", "20261120", "--output-dir", str(out)]) == 0
+    d = read_only_json(out, PREFIX)["data"]
+    assert (d["limit_up"], d["max_streak"], d["ladder"]) == (1, None, [])

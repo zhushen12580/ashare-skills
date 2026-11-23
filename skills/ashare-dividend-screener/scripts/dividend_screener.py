@@ -1,6 +1,5 @@
 """A 股股息率筛选：最近一期年报与中报的每股现金分红相加，除以最新价得到股息率，按条件过滤后排序。"""
 
-import argparse
 import math
 import sys
 from datetime import date
@@ -76,7 +75,7 @@ def _sections(d: dict, args, available: bool) -> list[tuple[str, str]]:
 
 
 def _main(argv: list[str] | None) -> int:
-    p = argparse.ArgumentParser(description="A 股股息率筛选：最近一期年报 + 中报每股现金分红 / 最新价")
+    p = ac.ArgumentParser(description="A 股股息率筛选：最近一期年报 + 中报每股现金分红 / 最新价")
     p.add_argument("--date", type=ac.parse_date, help="参考日 YYYYMMDD，用来确定报告期，默认今天")
     p.add_argument("--min-yield", type=float, default=3.0, help="股息率下限（%%），默认 3.0")
     p.add_argument("--min-mv", type=float, default=50.0, help="总市值下限（亿元），默认 50")

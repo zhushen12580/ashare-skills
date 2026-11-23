@@ -5,6 +5,7 @@ import csv
 import math
 import sys
 from collections import defaultdict
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 
@@ -21,11 +22,6 @@ MAX_PRICE, MAX_QTY, MAX_FEE = 1e6, 10**12, 1e12  # 上限保证金额换回浮�
 
 def _currency(code: str) -> str:
     return "HKD" if len(code) == 5 else "CNY"  # 归一化后港股 5 位、A 股 6 位
-
-
-def _exact(x: float) -> Fraction:
-    """按用户输入的十进制值精确计算：浮点下 0.1 + 0.2 ≠ 2 × 0.15，打平的交易会被算成亏损。"""
-    return Fraction(repr(x))
 
 
 def _cents(x: Fraction | None) -> float | None:
@@ -83,7 +79,8 @@ def load(path: Path) -> list[dict]:
                     _check(None not in r.values(), f"少于 {len(COLUMNS)} 列（fee、note 可以留空，但逗号不能省）")
                     rows.append(_validate({
                         "date": ac.parse_date(r["date"]), "code": r["code"], "side": r["side"],
-                        "price": float(r["price"]), "qty": int(r["qty"]), "fee": float(r["fee"] or 0),
+                        "price": ac.parse_decimal(r["price"]), "qty": int(r["qty"]),
+                        "fee": ac.parse_decimal(r["fee"] or "0"),
                         "note": _unescape_note(r["note"] or "")}))
                 except (TypeError, ValueError, argparse.ArgumentTypeError, ac.UsageError) as e:
                     raise ac.UsageError(f"交易日志 {path} 第 {line} 行无效：{e}") from e
@@ -101,7 +98,8 @@ def replay(rows: list[dict]) -> tuple[list[dict], list[dict]]:
     lots = defaultdict(list)  # code → FIFO 买入批次 [剩余股数, 买入价, 每股费用]
     closed = []
     for t in sorted(rows, key=lambda r: r["date"]):  # 稳定排序：同日按文件顺序
-        code, qty, price, fee = t["code"], t["qty"], _exact(t["price"]), _exact(t["fee"])
+        # 按十进制价格精确计算：浮点下 0.1 + 0.2 ≠ 2 × 0.15，打平的交易会被算成亏损
+        code, qty, price, fee = t["code"], t["qty"], Fraction(t["price"]), Fraction(t["fee"])
         if t["side"] == "buy":
             lots[code].append([qty, price, fee / qty])
             continue
@@ -243,16 +241,16 @@ def _report(args) -> int:
 
 
 def _main(argv: list[str] | None) -> int:
-    p = argparse.ArgumentParser(description="交易日志与绩效统计（只用标准库）")
+    p = ac.ArgumentParser(description="交易日志与绩效统计（只用标准库）")
     sub = p.add_subparsers(dest="command", required=True)
     a = sub.add_parser("add", help="追加一笔交易")
     a.add_argument("--journal", default="trade_journal.csv", help="交易日志 CSV 路径，默认 trade_journal.csv")
     a.add_argument("--date", type=ac.parse_date, help="成交日期 YYYY-MM-DD，默认今天")
     a.add_argument("--code", required=True, help="股票代码")
     a.add_argument("--side", choices=["buy", "sell"], required=True, help="买卖方向")
-    a.add_argument("--price", type=float, required=True, help="成交价")
+    a.add_argument("--price", type=ac.parse_decimal, required=True, help="成交价")
     a.add_argument("--qty", type=int, required=True, help="成交股数（正整数）")
-    a.add_argument("--fee", type=float, default=0.0, help="费用合计（佣金、印花税等），默认 0")
+    a.add_argument("--fee", type=ac.parse_decimal, default=Decimal(0), help="费用合计（佣金、印花税等），默认 0")
     a.add_argument("--note", default="", help="备注")
     r = sub.add_parser("report", help="生成绩效报告")
     r.add_argument("--journal", default="trade_journal.csv", help="交易日志 CSV 路径，默认 trade_journal.csv")

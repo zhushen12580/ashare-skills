@@ -222,3 +222,11 @@ def test_cli_stdout_is_utf8_when_piped(tmp_path):
     r = subprocess.run([sys.executable, str(SCRIPT), "--capital", "100000", "--entry", "10", "--stop", "9.5",
                         "--output-dir", str(tmp_path)], capture_output=True, env=env)
     assert r.returncode == 0 and "计算股数" in r.stdout.decode("utf-8") and b"Traceback" not in r.stderr
+
+
+def test_position_pct_from_exact_value(tmp_path, capsys):
+    d = _data(tmp_path, "--capital", "0.015", "--entry", "0.001", "--stop", "0.0005", "--risk-pct", "100",
+              "--code", "00700", "--lot", "1")
+    assert (d["shares"], d["position_pct"], d["position_value"], d["capped_by"]) == (15, 100.0, 0.02, "capital")
+    md = capsys.readouterr().out
+    assert "占总资金：100.00%" in md and "仓位金额：0.02 港元" in md

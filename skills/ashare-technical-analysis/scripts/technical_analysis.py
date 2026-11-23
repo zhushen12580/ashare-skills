@@ -1,6 +1,5 @@
 """个股技术面（A 股与港股）：均线、MACD、RSI、布林带、ATR 与 52 周高低点，基于日线前复权数据。"""
 
-import argparse
 import sys
 from datetime import timedelta
 
@@ -177,7 +176,7 @@ def _sections(d: dict, bars) -> list[tuple[str, str]]:
 
 
 def _main(argv: list[str] | None) -> int:
-    p = argparse.ArgumentParser(description="个股技术面（A 股与港股）：均线、MACD、RSI、布林带、ATR 与关键价位")
+    p = ac.ArgumentParser(description="个股技术面（A 股与港股）：均线、MACD、RSI、布林带、ATR 与关键价位")
     p.add_argument("--code", required=True, help="A 股或港股代码，例如 600519、sh600519、00700、0700.HK")
     p.add_argument("--date", type=ac.parse_date, help="截止日 YYYYMMDD，默认今天")
     p.add_argument("--output-dir", default="reports", help="报告目录，默认 reports")

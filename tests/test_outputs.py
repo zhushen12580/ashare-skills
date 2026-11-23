@@ -1,6 +1,7 @@
 import json
 import re
 
+import pytest
 from conftest import load_script
 
 import ashare_common as ac
@@ -31,6 +32,14 @@ JOURNAL = [
     ["2026-11-13", "600519", "buy", "1500", "100", "5"],
 ]
 SKILLS = {skill for skill, _, _ in COMMANDS} | {"ashare-trade-journal"}
+
+
+@pytest.mark.parametrize("skill, script", sorted({(s, m) for s, m, _ in COMMANDS} | {("ashare-trade-journal",
+                                                                                    "trade_journal")}))
+def test_argparse_errors_are_chinese(capsys, skill, script):
+    assert load_script(skill, script).main(["--bogus"]) == 2
+    err = capsys.readouterr().err
+    assert "错误：" in err and "error:" not in err and "usage:" not in err and "Traceback" not in err
 
 
 def test_every_report_ends_with_disclaimer(demo, tmp_path, capsys):

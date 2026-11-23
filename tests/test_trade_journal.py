@@ -64,8 +64,8 @@ def test_add_normalizes_code_and_defaults(tmp_path, monkeypatch):
     monkeypatch.setattr(tj.ac, "today_cn", lambda: date(2026, 11, 20))
     j = tmp_path / "j.csv"
     assert _add(j, "--code", "sh600519", "--side", "buy", "--price", "1500", "--qty", "100", "--note", "a,\"b\"") == 0
-    assert csv_rows(j) == [{"date": "2026-11-20", "code": "600519", "side": "buy", "price": "1500.0", "qty": "100",
-                            "fee": "0.0", "note": "a,\"b\""}]
+    assert csv_rows(j) == [{"date": "2026-11-20", "code": "600519", "side": "buy", "price": "1500", "qty": "100",
+                            "fee": "0", "note": "a,\"b\""}]  # 价格按输入原样写入
 
 
 @pytest.mark.parametrize("note", ["=1+1", "+1", "-止损", "@SUM(A1)", "\t=1", "\r=1", "'=1", "'普通", "''", "普通 =1"])
@@ -357,3 +357,33 @@ def test_malformed_csv_rejected(tmp_path, capsys, body, line):
     err = capsys.readouterr().err
     assert f"交易日志 {j} 第 {line} 行" in err and "Traceback" not in err and not (tmp_path / "out").exists()
     assert _add(j, *STORY[0]) == 2 and j.read_text(encoding="utf-8").endswith(body)
+
+
+def test_csv_price_precision_kept(tmp_path, capsys):
+    j = tmp_path / "cent.csv"
+    j.write_text("date,code,side,price,qty,fee,note\n2026-11-02,000001,buy,1000,1000000000000,0,\n"
+                 "2026-11-03,000001,sell,1000.00000000000001,1000000000000,0,\n", encoding="utf-8")
+    d = _report(j, tmp_path / "out", "--end", "20261103")
+    s = d["summary"]
+    assert (s["wins"], s["win_rate"], s["total_pnl"]) == (1, 100.0, 0.01) and d["closed"][0]["pnl"] == 0.01
+    assert "已实现盈亏合计：0.01 元" in capsys.readouterr().out
+
+
+def test_add_price_precision_kept(tmp_path):
+    j = tmp_path / "j.csv"
+    assert _add(j, "--date", "2026-11-02", "--code", "000001", "--side", "buy", "--price", "10", "--qty", "100") == 0
+    assert _add(j, "--date", "2026-11-03", "--code", "000001", "--side", "sell", "--price", "10.0000000000000001",
+                "--qty", "100", "--fee", "0.00000000000001") == 0
+    assert csv_rows(j)[1]["price"] == "10.0000000000000001"
+    s = _report(j, tmp_path / "out")["summary"]
+    assert (s["trades"], s["wins"], s["losses"]) == (1, 0, 0)  # 卖出差价恰好被费用抵消：打平
+
+
+@pytest.mark.parametrize("value", ["1e-99999999", "1e99999999", "inf", "nan", "abc", "1/3"])
+def test_unusable_price_rejected(tmp_path, capsys, value):
+    j = tmp_path / "j.csv"
+    j.write_text(f"date,code,side,price,qty,fee,note\n2026-11-02,000001,buy,{value},100,0,\n", encoding="utf-8")
+    assert tj.main(["report", "--journal", str(j), "--output-dir", str(tmp_path / "out")]) == 2
+    err = capsys.readouterr().err
+    assert f"交易日志 {j} 第 2 行无效" in err and "Traceback" not in err
+    assert _add(j, "--code", "000001", "--side", "buy", "--price", value, "--qty", "100") == 2

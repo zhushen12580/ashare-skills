@@ -1,9 +1,8 @@
 """仓位与止损计算：把用户给定的风险参数换算成股数（只用标准库）。"""
 
-import argparse
 import math
 import sys
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from fractions import Fraction
 
 import ashare_common as ac
@@ -12,27 +11,11 @@ SKILL = "ashare-position-sizer"
 RISK_NOTE = "T+1 与跌停限制下可能无法按止损价卖出，实际亏损可能大于计算值"
 MAX_CAPITAL = 1e12  # 上限保证股数不超过 1e15，十进制取整不会超出精度，浮点金额也能精确到分
 MAX_PRICE = 1e6
-MAX_EXPONENT = 1000  # 只防 1e-999999999、1e999999999 这类输入把精确分数计算拖住，正常输入远达不到
 
 
 def _check(ok: bool, msg: str) -> None:
     if not ok:
         raise ac.UsageError(msg)
-
-
-def _num(s: str) -> Decimal:
-    """按十进制原样读入：float 会把 10.0000000000000001 读成 10，股数多算、亏损超出风险预算。"""
-    try:
-        d = Decimal(s)
-    except InvalidOperation:
-        d = None
-    if d is None or not d.is_finite():
-        raise argparse.ArgumentTypeError(f"不是有效的数字：{s}")
-    if d.as_tuple().exponent < -MAX_EXPONENT:
-        raise argparse.ArgumentTypeError(f"小数位数不能超过 {MAX_EXPONENT} 位：{s}")
-    if d.as_tuple().exponent > MAX_EXPONENT:
-        raise argparse.ArgumentTypeError(f"数字过大：{s}")
-    return d
 
 
 def lot_rule(code: str | None, lot: int | None) -> dict:
@@ -78,15 +61,18 @@ def size_position(capital: float | Decimal, entry: float | Decimal, stop: float 
         warnings.append(f"按风险参数计算的股数低于最低买入量 {rule['min']} 股")
 
     nd = 3 if rule["market"] == "HK" else 2
-    position_value = round(float(shares * e), 2)
+
+    def out(x: Fraction, digits: int) -> float:  # 先对精确值取整再转浮点：0.015 → 0.02，而不是 0.01
+        return float(round(x, digits))
+
     return {
-        "capital": float(c), "risk_pct": float(r), "entry": float(e), "stop": round(float(s), 6),
-        "risk_budget": round(float(c * r / 100), 2), "risk_per_share": round(float(risk_per_share), 6),
-        "lot_rule": rule, "shares": shares, "position_value": position_value,
-        "position_pct": ac.pct(position_value, float(c)), "max_loss": round(float(shares * risk_per_share), 2),
-        "targets": {f"r{k}": round(float(e + k * risk_per_share), nd) for k in (1, 2, 3)},
+        "capital": float(c), "risk_pct": float(r), "entry": float(e), "stop": out(s, 6),
+        "risk_budget": out(c * r / 100, 2), "risk_per_share": out(risk_per_share, 6),
+        "lot_rule": rule, "shares": shares, "position_value": out(shares * e, 2),
+        "position_pct": out(shares * e * 100 / c, 2), "max_loss": out(shares * risk_per_share, 2),
+        "targets": {f"r{k}": out(e + k * risk_per_share, nd) for k in (1, 2, 3)},
         "capped_by": capped_by, "warnings": warnings,
-        "profits": [round(float(k * shares * risk_per_share), 2) for k in (1, 2, 3)],  # 只用于 Markdown
+        "profits": [out(k * shares * risk_per_share, 2) for k in (1, 2, 3)],  # 只用于 Markdown
     }
 
 
@@ -114,14 +100,14 @@ def _sections(d: dict, code: str | None, max_position_pct: float) -> list[tuple[
 
 
 def _main(argv: list[str] | None) -> int:
-    p = argparse.ArgumentParser(description="仓位与止损计算（只用标准库）")
-    p.add_argument("--capital", type=_num, required=True, help="总资金（元 / 港元）")
-    p.add_argument("--entry", type=_num, required=True, help="计划买入价")
+    p = ac.ArgumentParser(description="仓位与止损计算（只用标准库）")
+    p.add_argument("--capital", type=ac.parse_decimal, required=True, help="总资金（元 / 港元）")
+    p.add_argument("--entry", type=ac.parse_decimal, required=True, help="计划买入价")
     g = p.add_mutually_exclusive_group(required=True)
-    g.add_argument("--stop", type=_num, help="止损价")
-    g.add_argument("--stop-pct", type=_num, help="止损幅度（%%），止损价 = 买入价 × (1 − 幅度 / 100)")
-    p.add_argument("--risk-pct", type=_num, default=Decimal(1), help="单笔风险占总资金的百分比，默认 1")
-    p.add_argument("--max-position-pct", type=_num, default=Decimal(100), help="单笔最大仓位百分比，默认 100")
+    g.add_argument("--stop", type=ac.parse_decimal, help="止损价")
+    g.add_argument("--stop-pct", type=ac.parse_decimal, help="止损幅度（%%），止损价 = 买入价 × (1 − 幅度 / 100)")
+    p.add_argument("--risk-pct", type=ac.parse_decimal, default=Decimal(1), help="单笔风险占总资金的百分比，默认 1")
+    p.add_argument("--max-position-pct", type=ac.parse_decimal, default=Decimal(100), help="单笔最大仓位百分比，默认 100")
     p.add_argument("--code", help="股票代码，用来确定交易单位")
     p.add_argument("--lot", type=int, help="港股每手股数（港股必填）")
     p.add_argument("--output-dir", default="reports")

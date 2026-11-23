@@ -160,6 +160,38 @@ def test_run_exit_codes(capsys):
     assert "Traceback" not in err
 
 
+@pytest.mark.parametrize("argv, expected", [
+    ([], "错误：缺少必填参数：--code"),
+    (["--code", "1", "--x"], "错误：无法识别的参数：--x"),
+    (["--code", "1", "--side", "x"], "错误：参数 --side：取值 'x' 无效，可选："),
+    (["--code", "1", "--qty", "1.5"], "错误：参数 --qty：无效的值：'1.5'"),
+    (["--code", "1", "--day", "2026"], "错误：参数 --day：无效日期：2026"),
+    (["--code"], "错误：参数 --code：缺少取值"),
+    (["--code", "1", "--a", "--b"], "错误：参数 --b：不能与以下参数同时使用：--a"),
+])
+def test_argument_parser_errors_in_chinese(capsys, argv, expected):
+    p = ac.ArgumentParser(prog="demo")
+    p.add_argument("--code", required=True)
+    p.add_argument("--side", choices=["buy", "sell"])
+    p.add_argument("--qty", type=int)
+    p.add_argument("--day", type=ac.parse_date)
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--a", action="store_true")
+    g.add_argument("--b", action="store_true")
+    assert ac.run(p.parse_args, argv) == 2
+    err = capsys.readouterr().err
+    assert expected in err and err.startswith("用法：demo") and "error:" not in err and "usage:" not in err
+
+
+def test_argument_parser_one_of_required(capsys):
+    p = ac.ArgumentParser(prog="demo")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--a")
+    g.add_argument("--b")
+    assert ac.run(p.parse_args, []) == 2
+    assert "错误：必须提供以下参数之一：--a --b" in capsys.readouterr().err
+
+
 def test_import_is_stdlib_only():
     code = ("import sys; sys.path.insert(0, 'shared'); import ashare_common; "
             "print('pandas' in sys.modules, 'akshare' in sys.modules)")

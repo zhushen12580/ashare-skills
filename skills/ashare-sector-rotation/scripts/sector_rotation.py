@@ -1,6 +1,5 @@
 """板块轮动：行业 / 概念板块今日涨跌幅与主力资金排行，以及按 5 日、10 日涨跌幅划分的轮动象限（快照接口）。"""
 
-import argparse
 import statistics
 import sys
 
@@ -62,7 +61,7 @@ def _sections(d: dict, n: int) -> list[tuple[str, str]]:
 
 
 def _main(argv: list[str] | None) -> int:
-    p = argparse.ArgumentParser(description="板块轮动：今日涨跌幅与主力资金排行、5 日 / 10 日轮动象限（快照）")
+    p = ac.ArgumentParser(description="板块轮动：今日涨跌幅与主力资金排行、5 日 / 10 日轮动象限（快照）")
     p.add_argument("--type", choices=list(TYPES), default="industry", help="industry（行业，默认）或 concept（概念）")
     p.add_argument("--top", type=int, default=10, help="每张排行表的行数，默认 10")
     p.add_argument("--output-dir", default="reports", help="报告目录，默认 reports")
