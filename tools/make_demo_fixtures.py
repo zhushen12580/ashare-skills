@@ -460,7 +460,70 @@ def build_dividend(out: Path) -> None:
         write_csv(out, f"dividend_plan__{period}.csv", FHPS_COLUMNS, items)
 
 
-BUILDERS = [build_market, build_calendar, build_limit_up, build_sector, build_connect, build_hist, build_dividend]
+# ---------- 财报日历：report_schedule（stock_yysj_em）与 earnings_forecast（stock_yjyg_em），报告期 20260930 ----------
+
+SCHEDULE_DATES = ["首次预约时间", "一次变更日期", "二次变更日期", "三次变更日期"]
+YYSJ_COLUMNS = ["序号", "股票代码", "股票简称", *SCHEDULE_DATES, "实际披露时间"]
+YJYG_COLUMNS = ["序号", "股票代码", "股票简称", "预测指标", "业绩变动", "预测数值", "业绩变动幅度", "业绩变动原因", "预告类型",
+                "上年同期值", "公告日期"]
+SCHEDULE_RECORDED = date(2026, 10, 22)  # 模拟录制日：计划日不晚于这一天的公司已有实际披露时间
+# 预告类型: (家数, 业绩变动幅度范围, 上年同期为亏损)
+FORECAST_TYPES = {"预增": (14, (50, 300), False), "略增": (8, (10, 50), False), "扭亏": (7, (100, 250), True),
+                  "续盈": (4, (-10, 30), False), "预减": (8, (-90, -50), False), "略减": (6, (-50, -10), False),
+                  "首亏": (6, (-300, -100), False), "续亏": (5, (-80, 50), True), "不确定": (1, (-30, 30), False)}
+FORECAST_REASONS = ["主营产品销量增长，毛利率提升", "原材料价格回落，成本下降", "市场需求下滑，产品价格下跌",
+                    "计提资产减值准备", "非经常性损益影响", "新产能投产，规模效应显现"]
+NET_PROFIT, DEDUCTED = "归属于上市公司股东的净利润", "扣除非经常性损益后的净利润"
+
+
+def _forecast_row(rng: random.Random, spot: dict, ftype: str, chg, indicator: str, notice: str) -> dict:
+    """chg 为 None 时业绩变动幅度和预测数值留空；金额单位为元。"""
+    _, span, loss = FORECAST_TYPES[ftype]
+    base = rng.uniform(5e7, 5e9) * (-1 if loss else 1)
+    value = base + abs(base) * (rng.uniform(*span) if chg is None else chg) / 100
+    move = "业绩变动幅度暂无法准确预计" if chg is None else f"预计2026年1-9月{indicator}同比变动{_f(chg)}%"
+    return {"股票代码": spot["代码"], "股票简称": spot["名称"], "预测指标": indicator, "业绩变动": move,
+            "预测数值": "" if chg is None else round(value), "业绩变动幅度": "" if chg is None else _f(chg),
+            "业绩变动原因": rng.choice(FORECAST_REASONS), "预告类型": ftype, "上年同期值": round(base), "公告日期": notice}
+
+
+def build_earnings(out: Path) -> None:
+    rng = random.Random(20261126)
+    spot = a_spot_rows()  # spot[0] 为 600519 贵州茅台，spot[1] 为 000858 五粮液
+    days = trade_days(date(2026, 10, 10), date(2026, 10, 31))
+    # 600519：计划日取一次变更日期 10-28（窗口内、尚未披露）；000858：10-15 已披露（在 10-20 起的窗口之外）
+    schedule = [{"股票代码": "600519", "股票简称": "贵州茅台", "首次预约时间": "2026-10-25", "一次变更日期": "2026-10-28"},
+                {"股票代码": "000858", "股票简称": "五粮液", "首次预约时间": "2026-10-15", "实际披露时间": "2026-10-15"}]
+    for i, r in enumerate(rng.sample(spot[2:], 118)):
+        dates = rng.sample(days, 1 + (i < 30) + (i < 8) + (i < 3))  # 22 行一次变更、5 行二次变更、3 行三次变更
+        row = {"股票代码": r["代码"], "股票简称": r["名称"], **{c: d.isoformat() for c, d in zip(SCHEDULE_DATES, dates)}}
+        if dates[-1] <= SCHEDULE_RECORDED:  # 已披露：多数按计划日，少数提前 1-2 个交易日
+            row["实际披露时间"] = days[max(0, days.index(dates[-1]) - rng.choice([0, 0, 0, 1, 2]))].isoformat()
+        schedule.append(row)
+    schedule.sort(key=lambda x: x["首次预约时间"])
+    write_csv(out, "report_schedule__20260930.csv", YYSJ_COLUMNS, [{"序号": n, **x} for n, x in enumerate(schedule, 1)])
+
+    # 业绩预告：59 个代码；600519 预增、000858 略增；dup 预增两行（第二行为扣非净利润，幅度更大）；
+    # 预增、不确定各有一行业绩变动幅度为空
+    notices = [d.isoformat() for d in trade_days(date(2026, 9, 21), SCHEDULE_RECORDED)]
+    pool = iter(rng.sample(spot[2:], 57))
+    dup = next(pool)
+    entries = [(spot[0], "预增", 85.0), (spot[1], "略增", 18.5), (dup, "预增", 280.0)]
+    for ftype, (count, span, _) in FORECAST_TYPES.items():
+        for j in range(count - sum(e[1] == ftype for e in entries)):
+            empty = j == 0 and ftype in ("预增", "不确定")
+            entries.append((next(pool), ftype, None if empty else round(rng.uniform(*span), 2)))
+    rng.shuffle(entries)
+    rows = []
+    for r, ftype, chg in entries:
+        rows.append(_forecast_row(rng, r, ftype, chg, NET_PROFIT, rng.choice(notices)))
+        if r is dup:
+            rows.append(_forecast_row(rng, r, ftype, 350.0, DEDUCTED, rows[-1]["公告日期"]))
+    write_csv(out, "earnings_forecast__20260930.csv", YJYG_COLUMNS, [{"序号": n, **x} for n, x in enumerate(rows, 1)])
+
+
+BUILDERS = [build_market, build_calendar, build_limit_up, build_sector, build_connect, build_hist, build_dividend,
+            build_earnings]
 
 
 def main(out: Path = DEMO) -> int:
