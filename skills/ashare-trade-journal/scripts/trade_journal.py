@@ -48,19 +48,24 @@ def load(path: Path) -> list[dict]:
     path = Path(path)
     if not path.is_file():
         raise ac.UsageError(f"找不到交易日志：{path}")
-    rows = []
+    rows, line = [], 1  # line：当前记录的起始行号
     try:
         with open(path, encoding="utf-8-sig", newline="") as f:
-            reader = csv.DictReader(f)
+            reader = csv.DictReader(f, strict=True)  # strict：引号不成对时报错，而不是把后面的行吞进备注
             _check(reader.fieldnames == COLUMNS, f"交易日志表头应为 {','.join(COLUMNS)}：{path}")
+            line = reader.line_num + 1
             for r in reader:
                 try:
+                    _check(None not in r, f"多于 {len(COLUMNS)} 列（备注含逗号时需加引号）")
                     rows.append(_validate({
                         "date": ac.parse_date(r["date"]), "code": r["code"], "side": r["side"],
                         "price": float(r["price"]), "qty": int(r["qty"]), "fee": float(r["fee"] or 0),
                         "note": _unescape_note(r["note"] or "")}))
                 except (TypeError, ValueError, argparse.ArgumentTypeError, ac.UsageError) as e:
-                    raise ac.UsageError(f"交易日志 {path} 第 {reader.line_num} 行无效：{e}") from e
+                    raise ac.UsageError(f"交易日志 {path} 第 {line} 行无效：{e}") from e
+                line = reader.line_num + 1
+    except csv.Error as e:
+        raise ac.UsageError(f"交易日志 {path} 第 {line} 行起 CSV 格式错误（引号不成对或字段过长）：{e}") from e
     except UnicodeDecodeError as e:
         raise ac.UsageError(f"交易日志不是 UTF-8 编码（Excel 请另存为「CSV UTF-8」）：{path}") from e
     except OSError as e:

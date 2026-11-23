@@ -79,3 +79,11 @@ def test_empty_pool_exit_3(replay_copy, tmp_path, capsys):
     assert lu.main(["--date", "20261120", "--output-dir", str(tmp_path / "out")]) == 3
     err = capsys.readouterr().err
     assert "数据源返回空数据" in err and "涨停池仅支持近期交易日" in err
+
+
+def test_missing_name_kept_in_ladder(replay_copy, tmp_path, capsys):
+    replay_copy(files={"zt_pool__20261120.csv": "连板数,名称,所属行业\n2,,test\n2,甲,test\n"})
+    out = tmp_path / "out"
+    assert lu.main(["--date", "20261120", "--output-dir", str(out)]) == 0
+    assert read_only_json(out, PREFIX)["data"]["ladder"] == [{"streak": 2, "count": 2, "names": [None, "甲"]}]
+    assert "| 2 板 | 2 | （名称缺失）、甲 |" in capsys.readouterr().out

@@ -263,3 +263,17 @@ def test_cli_stdout_is_utf8_when_piped(tmp_path):
     r = subprocess.run([sys.executable, str(SCRIPT), "report", "--journal", str(j), "--output-dir", str(tmp_path)],
                        capture_output=True, env=env)
     assert r.returncode == 0 and "平仓笔数" in r.stdout.decode("utf-8") and b"Traceback" not in r.stderr
+
+
+@pytest.mark.parametrize("body, line", [
+    ("2026-11-20,000001,buy,10,100,0," + "x" * 131073 + "\n", 2),  # 超过 csv 模块的字段长度上限
+    ('2026-11-20,000001,buy,10,100,0,"unterminated\n2026-11-21,000001,sell,20,100,0,ok\n', 2),  # 引号不成对会吞掉后面的行
+    ("2026-11-20,000001,buy,10,100,0,ok\n2026-11-21,000001,sell,20,100,0,a,b\n", 3),  # 备注里的逗号没有加引号
+], ids=["field-too-long", "unterminated-quote", "extra-field"])
+def test_malformed_csv_rejected(tmp_path, capsys, body, line):
+    j = tmp_path / "bad.csv"
+    j.write_text("date,code,side,price,qty,fee,note\n" + body, encoding="utf-8")
+    assert tj.main(["report", "--journal", str(j), "--output-dir", str(tmp_path / "out")]) == 2
+    err = capsys.readouterr().err
+    assert f"交易日志 {j} 第 {line} 行" in err and "Traceback" not in err and not (tmp_path / "out").exists()
+    assert _add(j, *STORY[0]) == 2 and j.read_text(encoding="utf-8").endswith(body)

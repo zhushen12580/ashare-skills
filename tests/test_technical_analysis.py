@@ -182,3 +182,14 @@ def test_fixture_ohlc_consistent():
         for r in rows:
             o, c, h, lo = (float(r[k]) for k in ("开盘", "收盘", "最高", "最低"))
             assert h >= max(o, c) and lo <= min(o, c) and len(r["收盘"].split(".")[1]) == nd
+
+
+def test_alignment_uses_full_precision(replay_copy, tmp_path):
+    days = pd.bdate_range(end="2026-11-20", periods=60).strftime("%Y-%m-%d")
+    closes = ["10.00"] * 50 + ["10.01"] * 6 + ["10.02"] * 4  # 收盘 > MA5 > MA10 > MA20 > MA60，取整后 MA5 = 收盘
+    rows = [f"{d},{c},{c},{c},100,0" for d, c in zip(days, closes)]
+    replay_copy(files={"a_hist__600519.csv": "日期,收盘,最高,最低,成交量,涨跌幅\n" + "\n".join(rows) + "\n"})
+    assert _run("600519", "20261120", tmp_path) == 0
+    d = read_only_json(tmp_path, "ashare-technical-analysis_")["data"]
+    assert d["ma"] == {"ma5": 10.02, "ma10": 10.01, "ma20": 10.01, "ma60": 10.0}  # 显示值照常取整
+    assert d["ma_alignment"] == "多头排列"

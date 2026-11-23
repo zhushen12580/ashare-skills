@@ -108,3 +108,21 @@ def test_non_finite_threshold_rejected(demo, tmp_path, capsys, flag, value):
     err = capsys.readouterr().err
     assert f"{flag} 必须是有限的数字" in err and "Traceback" not in err
     assert not list(tmp_path.iterdir())
+
+
+def test_filter_and_sort_use_full_precision(replay_copy, tmp_path):
+    plan_head = "代码,方案进度,现金分红比例,每股收益\n"
+    replay_copy(files={  # 股息率 2.996% / 3.004% 显示都是 3.00%；派息率 100.004% 显示为 100.00%
+        "a_spot.csv": "代码,名称,最新价,市盈率-动态,总市值\n600519,Demo,10,20,10000000000\n"
+                      "600000,Demo2,10,20,10000000000\n600001,Demo3,10,20,10000000000\n",
+        "dividend_plan__20251231.csv": plan_head + "600519,Approved,2.996,1\n600000,Approved,3.004,1\n"
+                                                   "600001,Approved,10.0004,1\n",
+        "dividend_plan__20260630.csv": plan_head + "600519,Approved,0,1\n"})
+    assert ds.main(["--date", "20261120", "--min-yield", "3", "--output-dir", str(tmp_path / "a")]) == 0
+    items = read_only_json(tmp_path / "a", PREFIX)["data"]["items"]
+    assert [i["code"] for i in items] == ["600001", "600000"]  # 2.996% 不满足 ≥ 3
+    assert items[1]["dividend_yield"] == 3.0
+    assert items[0]["payout_ratio"] == 100.0 and items[0]["flags"] == [ds.PAYOUT_FLAG]
+    assert ds.main(["--date", "20261120", "--min-yield", "2.99", "--output-dir", str(tmp_path / "b")]) == 0
+    items = read_only_json(tmp_path / "b", PREFIX)["data"]["items"]
+    assert [(i["code"], i["dividend_yield"]) for i in items] == [("600001", 10.0), ("600000", 3.0), ("600519", 3.0)]

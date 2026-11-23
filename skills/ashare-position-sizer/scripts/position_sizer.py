@@ -3,6 +3,7 @@
 import argparse
 import math
 import sys
+from decimal import Decimal
 
 import ashare_common as ac
 

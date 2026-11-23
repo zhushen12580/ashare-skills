@@ -86,6 +86,13 @@ def test_common_copies_identical():
         assert (d / "scripts" / "ashare_common.py").read_bytes() == src, d
 
 
+def test_skill_dirs_hold_only_skill_and_scripts():
+    for d in SKILL_DIRS:  # 技能目录会被原样安装，不能夹带临时文件
+        files = {p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+        extra = {f for f in files if f != "SKILL.md" and not re.fullmatch(r"scripts/\w+\.py", f)}
+        assert not extra, (d, extra)
+
+
 def test_exactly_ten_skills():
     assert {p.name for p in (ROOT / "skills").iterdir() if p.is_dir()} == {
         "ashare-market-breadth", "ashare-sector-rotation", "ashare-connect-flow", "ashare-limit-up-review",

@@ -35,7 +35,8 @@ def resolve_target(code: str | None, index: str | None) -> tuple[str | None, str
 
 
 def percentile(values: list[float], current: float) -> float:
-    return round(sum(v <= current for v in values) / len(values) * 100, 2)
+    """完整精度，估值状态按它判断，输出时才取整。"""
+    return sum(v <= current for v in values) / len(values) * 100
 
 
 def valuation_status(p: float) -> str:
@@ -65,15 +66,16 @@ def _measure(rows: list[tuple[date, float]], start: date) -> tuple[float, float,
     return round(cur, 2), percentile(win, cur), {k: round(v, 2) for k, v in stats.items()}
 
 
-def _window(rows: list[tuple[date, float]], years: int) -> tuple[dict, list[str]]:
-    end, first = rows[-1][0], rows[0][0]
+def _window(rows: list[tuple[date, float]], end: date, years: int) -> tuple[dict, list[str]]:
+    """窗口为截止日 end 往前 years 年（不是从最后一条数据往前）。"""
+    first, last = rows[0][0], rows[-1][0]
     try:
         start = end.replace(year=end.year - years)
     except ValueError:  # 2 月 29 日
         start = end.replace(year=end.year - years, day=28)
     warnings = []
     if first > start:
-        warnings.append(f"历史数据仅 {(end - first).days / 365.25:.1f} 年，不足 {years} 年，已按全部历史计算")
+        warnings.append(f"历史数据仅 {(last - first).days / 365.25:.1f} 年，不足 {years} 年，已按全部历史计算")
         start = first
     return {"start": start, "end": end, "years": round((end - start).days / 365.25, 1)}, warnings
 
@@ -112,20 +114,22 @@ def _main(argv: list[str] | None) -> int:
     etf_code, index_name, index_code = resolve_target(args.code, args.index)
     end = args.date or ac.today_cn()
     pe_rows = _series("index_pe", index_name, index_code, "滚动市盈率", end)
-    window, warnings = _window(pe_rows, args.years)
+    as_of = pe_rows[-1][0]
+    window, warnings = _window(pe_rows, end, args.years)
     pe_ttm, pe_p, pe_stats = _measure(pe_rows, window["start"])
     try:
-        pb_rows = _series("index_pb", index_name, index_code, "市净率", window["end"])  # 与 PE 对齐到 as_of
+        pb_rows = _series("index_pb", index_name, index_code, "市净率", as_of)  # 与 PE 对齐到 as_of
         pb, pb_p, pb_stats = _measure(pb_rows, window["start"])
-        if pb_rows[-1][0] != window["end"]:
-            warnings.append(f"PB 数据截至 {pb_rows[-1][0]}，早于 PE 数据日期 {window['end']}")
+        if pb_rows[-1][0] != as_of:
+            warnings.append(f"PB 数据截至 {pb_rows[-1][0]}，早于 PE 数据日期 {as_of}")
     except ac.DataError as e:
         pb = pb_p = pb_stats = None
         warnings.append(f"PB {NA}：{e}")
     data = {"etf_code": etf_code, "index": index_name, "index_code": index_code, "pe_ttm": pe_ttm,
-            "pe_percentile": pe_p, "pb": pb, "pb_percentile": pb_p, "status": valuation_status(pe_p),
+            "pe_percentile": round(pe_p, 2), "pb": pb,
+            "pb_percentile": None if pb_p is None else round(pb_p, 2), "status": valuation_status(pe_p),
             "window": window, "pe_stats": pe_stats, "pb_stats": pb_stats}
-    ac.emit(SKILL, "ETF 估值分位", _sections(data), data, as_of=window["end"], params=vars(args),
+    ac.emit(SKILL, "ETF 估值分位", _sections(data), data, as_of=as_of, params=vars(args),
             output_dir=args.output_dir, key=etf_code or index_code, warnings=warnings)
     return 0
 

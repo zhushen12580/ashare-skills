@@ -123,3 +123,12 @@ def test_demo_fixtures_reproducible(tmp_path):
     assert "a_spot.csv" in files and "index_spot.csv" in files
     for name in files:
         assert (tmp_path / name).read_bytes() == (DEMO / name).read_bytes(), name
+
+
+def test_sentiment_uses_full_precision(replay_copy, tmp_path):
+    head = (DEMO / "a_spot.csv").read_text(encoding="utf-8").splitlines()[0]
+    rows = [f"{i},{600000 + i},S{i},10,{1 if i < 1402 else -1}" + ",0" * 18 for i in range(2003)]
+    replay_copy(files={"a_spot.csv": head + "\n" + "\n".join(rows) + "\n"})  # 上涨 1402 / 2003 = 69.99501%，显示 70.00%
+    assert mb.main(["--output-dir", str(tmp_path / "out")]) == 0
+    d = read_only_json(tmp_path / "out", PREFIX)["data"]
+    assert (d["up"], d["up_ratio"], d["sentiment"]) == (1402, 70.0, "偏强")

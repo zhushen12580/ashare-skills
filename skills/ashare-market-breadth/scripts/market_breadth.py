@@ -85,7 +85,8 @@ def _main(argv: list[str] | None) -> int:
     except ac.DataError as e:
         idx = None
         warnings.append(f"主要指数数据暂不可用：{e}")
-    data = {**b, "indices": idx, "sentiment": sentiment(b["up_ratio"])}
+    active = b["up"] + b["down"] + b["flat"]
+    data = {**b, "indices": idx, "sentiment": sentiment(b["up"] / active * 100 if active else None)}  # 完整精度判断
     ac.emit(SKILL, "A 股大盘宽度", _sections(data), data, as_of=ac.today_cn(), params=vars(args),
             output_dir=args.output_dir, warnings=warnings)
     return 0

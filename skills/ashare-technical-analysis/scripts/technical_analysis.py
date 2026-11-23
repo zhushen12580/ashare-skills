@@ -95,7 +95,8 @@ def _analyze(code: str, market: str, bars, warnings: list[str]) -> dict:
     close, n = bars["close"], len(bars)
     closes, vols = close.tolist(), bars["volume"].tolist()
     last = bars.iloc[-1]
-    ma = {f"ma{w}": round(sum(closes[-w:]) / w, nd) if n >= w else None for w in MA_WINDOWS}
+    ma_full = {f"ma{w}": sum(closes[-w:]) / w if n >= w else None for w in MA_WINDOWS}  # 判断用完整精度，输出才取整
+    ma = {k: _r(v, nd) for k, v in ma_full.items()}
     if n >= MIN_ROWS:
         dif, dea, hist = macd(close)
         cross, ago = find_cross((dif - dea).tolist())
@@ -104,21 +105,23 @@ def _analyze(code: str, market: str, bars, warnings: list[str]) -> dict:
     else:
         macd_d = dict.fromkeys(MACD_KEYS)
         warnings.append(f"历史数据仅 {n} 行（不足 {MIN_ROWS} 行），MA60、均线排列与 MACD 输出为 null")
-    rsi = _r(rsi_wilder(close).iloc[-1], 2)
+    rsi_full = rsi_wilder(close).iloc[-1]
+    rsi = _r(rsi_full, 2)
     upper, mid, lower = (_r(s.iloc[-1], nd) for s in bollinger(close))
     atr = atr_wilder(bars["high"], bars["low"], close).iloc[-1]
-    high_52w, low_52w = _r(bars["high"].tail(WEEKS_52).max(), nd), _r(bars["low"].tail(WEEKS_52).min(), nd)
+    high_full = bars["high"].tail(WEEKS_52).max()
+    high_52w, low_52w = _r(high_full, nd), _r(bars["low"].tail(WEEKS_52).min(), nd)
     prev5 = sum(vols[-6:-1]) / 5 if n >= 6 else None
     return {"code": code, "market": market, "currency": MARKETS[market]["currency"],
             "last": {"date": last["date"], "close": round(closes[-1], nd), "change_pct": _r(last["change_pct"], 2),
                      "volume": None if vols[-1] != vols[-1] else int(vols[-1])},
-            "ma": ma, "ma_alignment": ma_alignment(round(closes[-1], nd), ma),
+            "ma": ma, "ma_alignment": ma_alignment(closes[-1], ma_full),
             "macd": macd_d, "rsi14": rsi,
-            "rsi_state": None if rsi is None else "超买" if rsi > 70 else "超卖" if rsi < 30 else "中性",
+            "rsi_state": None if rsi is None else "超买" if rsi_full > 70 else "超卖" if rsi_full < 30 else "中性",
             "boll": {"upper": upper, "mid": mid, "lower": lower},
             "atr14": _r(atr, nd), "stop_ref": _r(closes[-1] - 2 * atr, nd),
             "high_52w": high_52w, "low_52w": low_52w,
-            "pct_from_high": None if high_52w is None else ac.pct(closes[-1] - high_52w, high_52w),
+            "pct_from_high": None if high_52w is None else ac.pct(closes[-1] - high_full, high_full),
             "volume_ratio": _r(vols[-1] / prev5, 2) if prev5 else None}
 
 

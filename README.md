@@ -105,7 +105,7 @@ Position size for 100,000 yuan of capital, 1% risk, entry 10 and stop 9.5 (resul
 python skills/ashare-position-sizer/scripts/position_sizer.py --capital 100000 --risk-pct 1 --entry 10 --stop 9.5 --output-dir out
 ```
 
-Record a trade, then build the performance report (win rate, profit factor, open positions):
+Record a trade, then build the performance report (win rate, payoff ratio = average win ÷ |average loss|, open positions):
 
 ```powershell
 python skills/ashare-trade-journal/scripts/trade_journal.py add --journal out/j.csv --date 2026-11-02 --code 000001 --side buy --price 10 --qty 1000 --fee 5

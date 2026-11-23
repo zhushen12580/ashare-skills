@@ -44,15 +44,17 @@ def screen(spot, plans: dict[str, dict], *, min_yield: float, min_mv: float) -> 
         # NaN 参与比较时为 False，所以缺失的价格、市盈率、市值都会被剔除
         if not (price > 0 and dps > 0 and pe > 0 and mv >= min_mv * 1e8) or "ST" in name.upper() or "退" in name:
             continue
-        dividend_yield = ac.pct(dps, price)
+        dividend_yield = dps / price * 100  # 过滤、排序、标记都用完整精度，输出时才取整
         if dividend_yield < min_yield:
             continue
         a_dps, eps = annual.get(code, (None, None))
-        payout = ac.pct(a_dps, eps) if eps is not None and eps > 0 else None
-        items.append({"code": code, "name": name, "price": round(price, 2), "dps": round(dps, 4),
-                      "dividend_yield": dividend_yield, "pe": round(pe, 2), "mv_yi": round(mv / 1e8, 2),
-                      "payout_ratio": payout, "flags": [PAYOUT_FLAG] if payout is not None and payout > 100 else []})
-    return sorted(items, key=lambda i: i["dividend_yield"], reverse=True)
+        payout = a_dps / eps * 100 if a_dps is not None and eps is not None and eps > 0 else None
+        items.append((dividend_yield, {
+            "code": code, "name": name, "price": round(price, 2), "dps": round(dps, 4),
+            "dividend_yield": round(dividend_yield, 2), "pe": round(pe, 2), "mv_yi": round(mv / 1e8, 2),
+            "payout_ratio": None if payout is None else round(payout, 2),
+            "flags": [PAYOUT_FLAG] if payout is not None and payout > 100 else []}))
+    return [i for _, i in sorted(items, key=lambda t: t[0], reverse=True)]
 
 
 def _sections(d: dict, args, available: bool) -> list[tuple[str, str]]:

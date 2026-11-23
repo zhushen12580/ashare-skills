@@ -12,7 +12,7 @@ NA = "数据暂不可用"
 
 def pool_stats(df) -> dict:
     streak = ac.to_num(df[ac.find_col(df, "连板数")])
-    names = df[ac.find_col(df, "名称")]
+    names = df[ac.find_col(df, "名称")].map(lambda n: n if isinstance(n, str) else None)  # 缺失名称 → JSON null
     industries = df[ac.find_col(df, "所属行业")].dropna().value_counts()
     top = sorted(industries.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
     return {"limit_up": len(df), "max_streak": None if streak.isna().all() else int(streak.max()),
@@ -51,7 +51,7 @@ def _sections(d: dict) -> list[tuple[str, str]]:
         f"- 晋级率：{promo}（今日连板 ≥2 板的家数 / 昨日涨停家数）",
     ])
     ladder = ac.md_table(["连板数", "家数", "股票"],
-                         [[f"{g['streak']} 板", g["count"], "、".join(g["names"])] for g in d["ladder"]])
+                         [[f"{g['streak']} 板", g["count"], "、".join(n or "（名称缺失）" for n in g["names"])] for g in d["ladder"]])
     ladder += f"\n\n只列连板数 ≥2 的股票，合计 {sum(g['count'] for g in d['ladder'])} 家；其余为首板。"
     inds = ac.md_table(["行业", "涨停家数", "占涨停比"],
                        [[i["industry"], i["count"], ac.fmt_pct(ac.pct(i["count"], d["limit_up"]))]

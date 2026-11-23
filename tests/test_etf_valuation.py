@@ -2,6 +2,7 @@ import json
 import re
 import statistics
 
+import pandas as pd
 import pytest
 from conftest import DEMO, csv_rows, load_script, read_only_json
 
@@ -12,7 +13,7 @@ PE_HEAD = "日期,指数,等权静态市盈率,静态市盈率,静态市盈率�
 
 def test_percentile_and_status():
     assert ev.percentile([1, 2, 3, 4], 3) == 75.0
-    assert ev.percentile([2, 1, 3], 1) == 33.33
+    assert round(ev.percentile([2, 1, 3], 1), 2) == 33.33  # 完整精度，输出时才取整
     assert [ev.valuation_status(p) for p in (29.99, 30, 70, 70.01)] == ["低估", "适中", "适中", "高估"]
 
 
@@ -153,3 +154,24 @@ def test_pb_aligned_to_pe_date(replay_copy, tmp_path):
     pb = {r["日期"]: float(r["市净率"]) for r in csv_rows(DEMO / "index_pb__000300.csv")}
     assert doc["as_of"] == "2026-10-23" and doc["data"]["pb"] == pb["2026-10-23"] != pb["2026-11-20"]
     assert not any("PB 数据截至" in w for w in doc["warnings"])
+
+
+def test_window_anchored_to_cutoff(demo, tmp_path):
+    assert ev.main(["--code", "510300", "--date", "20261122", "--years", "1", "--output-dir", str(tmp_path)]) == 0
+    doc = read_only_json(tmp_path, PREFIX)
+    d = doc["data"]
+    assert doc["as_of"] == "2026-11-20"
+    assert d["window"] == {"start": "2025-11-22", "end": "2026-11-22", "years": 1.0}
+    for col, file, key in (("滚动市盈率", "index_pe__000300.csv", "pe"), ("市净率", "index_pb__000300.csv", "pb")):
+        win = [float(r[col]) for r in csv_rows(DEMO / file) if "2025-11-22" <= r["日期"] <= "2026-11-20"]
+        assert d[f"{key}_stats"]["min"] == min(win) and d[f"{key}_stats"]["max"] == max(win)
+        assert d[f"{key}_percentile"] == round(sum(v <= win[-1] for v in win) / len(win) * 100, 2)
+
+
+def test_status_uses_full_precision(replay_copy, tmp_path):
+    days = [f"{d:%Y-%m-%d}" for d in pd.bdate_range(end="2026-11-20", periods=2007)]
+    values = [10] * 1404 + [20] * 602 + [10]  # 分位 1405 / 2007 = 70.00498%，显示 70.00%，但已高于 70
+    replay_copy(files={"index_pe__000300.csv": PE_HEAD + "".join(f"{d},,,,,,{v},\n" for d, v in zip(days, values))})
+    assert ev.main(["--index", "000300", "--date", "20261120", "--output-dir", str(tmp_path)]) == 0
+    d = read_only_json(tmp_path, PREFIX)["data"]
+    assert (d["pe_percentile"], d["status"]) == (70.0, "高估")
