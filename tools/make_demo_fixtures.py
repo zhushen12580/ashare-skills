@@ -365,7 +365,38 @@ def build_connect(out: Path) -> None:
     write_csv(out, "hsgt_summary.csv", SUMMARY_COLUMNS, rows)
 
 
-BUILDERS = [build_market, build_calendar, build_limit_up, build_sector, build_connect]
+# ---------- 技术面：a_hist（stock_zh_a_hist，前复权日线）与 hk_hist（stock_hk_hist） ----------
+
+A_HIST_COLUMNS = ["日期", "股票代码", "开盘", "收盘", "最高", "最低", "成交量", "成交额", "振幅", "涨跌幅", "涨跌额", "换手率"]
+HK_HIST_COLUMNS = [c for c in A_HIST_COLUMNS if c != "股票代码"]
+# 文件名, 代码（A 股才写入股票代码列）, 中枢价, 价格位数, 成交量范围, 每单位成交量的股数, 总股本
+HIST_SPECS = [("a_hist__600519.csv", "600519", 1500, 2, (18000, 60000), 100, 1.256e9),  # 成交量单位：手
+              ("hk_hist__00700.csv", None, 600, 3, (9e6, 3e7), 1, 9.2e9)]  # 成交量单位：股
+
+
+def build_hist(out: Path) -> None:
+    rng = random.Random(20261124)
+    days = trade_days(date(2025, 9, 1), date(2026, 11, 20))
+    for filename, code, base, nd, (vmin, vmax), unit, shares in HIST_SPECS:
+        prev, rows = float(base), []
+        for d in days:  # 围绕中枢价的均值回归随机游走；先取整开盘 / 收盘，保证最高 ≥ max、最低 ≤ min
+            close = round(prev * (1 + rng.gauss(0, 0.013) + 0.04 * (base - prev) / base), nd)
+            open_ = round(prev * (1 + rng.gauss(0, 0.005)), nd)
+            high = round(max(open_, close) * (1 + rng.uniform(0, 0.012)), nd)
+            low = round(min(open_, close) * (1 - rng.uniform(0, 0.012)), nd)
+            vol = round(rng.uniform(vmin, vmax))
+            row = {"日期": d.isoformat(), "开盘": _f(open_, nd), "收盘": _f(close, nd), "最高": _f(high, nd),
+                   "最低": _f(low, nd), "成交量": vol, "成交额": round(vol * unit * (high + low) / 2),
+                   "振幅": _f((high - low) / prev * 100), "涨跌幅": _f((close / prev - 1) * 100),
+                   "涨跌额": _f(close - prev, nd), "换手率": _f(vol * unit / shares * 100)}
+            if code:
+                row["股票代码"] = code
+            rows.append(row)
+            prev = close
+        write_csv(out, filename, A_HIST_COLUMNS if code else HK_HIST_COLUMNS, rows)
+
+
+BUILDERS = [build_market, build_calendar, build_limit_up, build_sector, build_connect, build_hist]
 
 
 def main(out: Path = DEMO) -> int:
