@@ -309,7 +309,63 @@ def build_sector(out: Path) -> None:
                       [{"序号": n, **r} for n, r in enumerate(rows, 1)])
 
 
-BUILDERS = [build_market, build_calendar, build_limit_up, build_sector]
+# ---------- 沪深港通：hsgt_hist（stock_hsgt_hist_em）与 hsgt_summary（stock_hsgt_fund_flow_summary_em） ----------
+
+HSGT_COLUMNS = ["日期", "当日成交净买额", "买入成交额", "卖出成交额", "历史累计净买额", "当日资金流入", "当日余额", "持股市值",
+                "领涨股", "领涨股-涨跌幅", "{i}", "{i}-涨跌幅", "领涨股-代码"]
+HSGT_LEADERS = {"south": [("腾讯控股", "00700"), ("美团-W", "03690"), ("小米集团-W", "01810"), ("阿里巴巴-W", "09988"),
+                          ("中芯国际", "00981"), ("比亚迪股份", "01211")],
+                "north": [("贵州茅台", "600519"), ("宁德时代", "300750"), ("中芯国际", "688981"), ("招商银行", "600036"),
+                          ("五粮液", "000858"), ("工商银行", "601398")]}
+HSGT_INDEX = {"south": ("恒生指数", 26318.42, 0.73), "north": ("沪深300", 4628.19, 0.48)}  # 11-20 收盘与涨跌幅
+SUMMARY_COLUMNS = ["交易日", "类型", "板块", "资金方向", "交易状态", "成交净买额", "资金净流入", "当日资金余额", "上涨数",
+                   "持平数", "下跌数", "相关指数", "指数涨跌幅"]
+
+
+def build_connect(out: Path) -> None:
+    rng = random.Random(20261123)
+    days = trade_days(date(2026, 1, 1), date(2026, 11, 20))[-40:][::-1]  # 倒序写入，检验脚本会先排序
+    south_net = {}
+    for side in ("south", "north"):
+        index, close, chg = HSGT_INDEX[side]
+        cum, quota, rows = (45210.36, 840, []) if side == "south" else (18725.51, 1040, [])  # 北向累计值停在规则调整前
+        for i, d in enumerate(days):
+            net = rng.uniform(5, 90) if i < 3 else -rng.uniform(5, 60) if i == 3 else rng.uniform(-70, 110)
+            buy = rng.uniform(450, 950)
+            inflow = rng.uniform(-20, 120)
+            leader, code = rng.choice(HSGT_LEADERS[side])
+            row = {"日期": d.isoformat(), "当日资金流入": _f(inflow), "当日余额": _f(quota - inflow),
+                   "持股市值": round(rng.uniform(4.2e12, 4.8e12)), "领涨股": leader, "领涨股-涨跌幅": _f(rng.uniform(1, 12)),
+                   index: _f(close), f"{index}-涨跌幅": _f(chg), "领涨股-代码": code}
+            if side == "south":  # 北向：2024-08-19 起不披露成交净买额与买卖成交额，三列为空
+                south_net[d] = round(net, 2)
+                row.update({"当日成交净买额": _f(net), "买入成交额": _f(buy), "卖出成交额": _f(buy - net),
+                            "历史累计净买额": _f(cum)})
+                cum -= net
+            else:
+                row["历史累计净买额"] = _f(cum)
+            rows.append(row)
+            close, chg = close / (1 + chg / 100), rng.uniform(-2, 2)
+        write_csv(out, f"hsgt_hist__{side}.csv", [c.format(i=index) for c in HSGT_COLUMNS], rows)
+
+    # 当日概况：南向两条通道的成交净买额之和等于南向 2026-11-20 的当日成交净买额；北向两行为空
+    day = days[0]
+    sh = round(south_net[day] * 0.6, 2)
+    channels = [("沪港通", "沪股通", "北向", None, "上证指数", 0.62), ("深港通", "深股通", "北向", None, "深证成指", 0.85),
+                ("沪港通", "港股通(沪)", "南向", sh, "恒生指数", 0.73),
+                ("深港通", "港股通(深)", "南向", south_net[day] - sh, "恒生指数", 0.73)]
+    rows = []
+    for kind, board, direction, net, index, chg in channels:
+        up, flat = rng.randint(300, 900), rng.randint(20, 120)
+        rows.append({"交易日": day.isoformat(), "类型": kind, "板块": board, "资金方向": direction, "交易状态": "收盘",
+                     "成交净买额": "" if net is None else _f(net),
+                     "资金净流入": "" if net is None else _f(net * rng.uniform(0.8, 1.2)),
+                     "当日资金余额": _f(rng.uniform(380, 520)), "上涨数": up, "持平数": flat,
+                     "下跌数": rng.randint(200, 1500 - up - flat), "相关指数": index, "指数涨跌幅": _f(chg)})
+    write_csv(out, "hsgt_summary.csv", SUMMARY_COLUMNS, rows)
+
+
+BUILDERS = [build_market, build_calendar, build_limit_up, build_sector, build_connect]
 
 
 def main(out: Path = DEMO) -> int:

@@ -20,3 +20,6 @@
 | `sector_flow_rank__industry-today.csv` / `__concept-today.csv` | `sector_flow_rank` / `stock_sector_fund_flow_rank`（indicator="今日"，sector_type="行业资金流" / "概念资金流"） | 各 40 个行业 / 概念板块的今日涨跌幅（%）与主力、超大单、大单、中单、小单净流入（净额单位为元），按今日主力净流入降序。第 20 个名称（行业「工程机械」、概念「钠离子电池」）的今日主力净流入-净额为 `-`，且今日涨跌幅 6.50% 为全表最高 |
 | `sector_flow_rank__industry-5d.csv` / `__concept-5d.csv` | 同上（indicator="5日"） | 第 1–39 个名称加「五日独有板块」，列名前缀为 `5日` |
 | `sector_flow_rank__industry-10d.csv` / `__concept-10d.csv` | 同上（indicator="10日"） | 第 2–40 个名称加「十日独有板块」，列名前缀为 `10日`；10日涨跌幅由 5日涨跌幅与「前 5 日」涨跌幅复利合成。5日、10日两表的交集为 38 个板块 |
+| `hsgt_hist__south.csv` | `hsgt_hist` / `stock_hsgt_hist_em`（symbol="南向资金"） | 截至 2026-11-20 的最近 40 个交易日，**按日期倒序写入**（检验脚本会先排序）。金额单位为亿元；2026-11-18、11-19、11-20 的当日成交净买额为正，11-17 为负；买入成交额 − 卖出成交额 = 当日成交净买额；11-20 的恒生指数涨跌幅 0.73% |
+| `hsgt_hist__north.csv` | `hsgt_hist` / `stock_hsgt_hist_em`（symbol="北向资金"） | 日期与南向相同，指数列为 `沪深300`（11-20 收盘 4628.19、涨跌幅 0.48%，与 `index_spot` 一致）。模拟 2024-08-19 起的披露规则：当日成交净买额、买入成交额、卖出成交额三列全部为空，历史累计净买额停在固定值 |
+| `hsgt_summary.csv` | `hsgt_summary` / `stock_hsgt_fund_flow_summary_em` | 4 行，交易日都是 2026-11-20：沪股通 / 深股通（北向，成交净买额与资金净流入为空）、港股通(沪) / 港股通(深)（南向，两者成交净买额之和等于南向 11-20 的当日成交净买额 69.16）。交易状态写「收盘」（真实接口为状态代码） |
