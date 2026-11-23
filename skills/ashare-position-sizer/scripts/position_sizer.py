@@ -3,7 +3,8 @@
 import argparse
 import math
 import sys
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 
 import ashare_common as ac
 
@@ -11,11 +12,25 @@ SKILL = "ashare-position-sizer"
 RISK_NOTE = "T+1 与跌停限制下可能无法按止损价卖出，实际亏损可能大于计算值"
 MAX_CAPITAL = 1e12  # 上限保证股数不超过 1e15，十进制取整不会超出精度，浮点金额也能精确到分
 MAX_PRICE = 1e6
+MAX_DECIMALS = 1000  # 只防 1e-999999999 这类输入把精确分数计算拖住，正常输入远达不到
 
 
 def _check(ok: bool, msg: str) -> None:
     if not ok:
         raise ac.UsageError(msg)
+
+
+def _num(s: str) -> Decimal:
+    """按十进制原样读入：float 会把 10.0000000000000001 读成 10，股数多算、亏损超出风险预算。"""
+    try:
+        d = Decimal(s)
+    except InvalidOperation:
+        d = None
+    if d is None or not d.is_finite():
+        raise argparse.ArgumentTypeError(f"不是有效的数字：{s}")
+    if d.as_tuple().exponent < -MAX_DECIMALS:
+        raise argparse.ArgumentTypeError(f"小数位数不能超过 {MAX_DECIMALS} 位：{s}")
+    return d
 
 
 def lot_rule(code: str | None, lot: int | None) -> dict:
@@ -33,18 +48,18 @@ def lot_rule(code: str | None, lot: int | None) -> dict:
     return {"market": "A", "min": 100, "step": 100, "desc": "沪深主板 / 创业板：100 股整手"}
 
 
-def size_position(capital: float, entry: float, stop: float | Decimal, risk_pct: float, max_position_pct: float,
-                  rule: dict) -> dict:
-    """股数、亏损和目标价都按用户输入的十进制值精确计算，只在输出时取整。
-    二进制浮点下 3600 / (4.07 - 4.02) = 71999.999…，会少算一股。stop 可以是 --stop-pct 算出的 Decimal。"""
+def size_position(capital: float | Decimal, entry: float | Decimal, stop: float | Decimal | Fraction,
+                  risk_pct: float | Decimal, max_position_pct: float | Decimal, rule: dict) -> dict:
+    """股数、亏损和目标价都按用户输入的十进制值用分数精确计算，只在输出时取整。
+    二进制浮点下 3600 / (4.07 - 4.02) = 71999.999…，会少算一股。stop 可以是 --stop-pct 算出的 Fraction。"""
     for name, v in (("资金", capital), ("买入价", entry), ("止损价", stop)):
         _check(math.isfinite(v) and v > 0, f"{name}必须为正数")
     _check(capital <= MAX_CAPITAL, f"资金不能超过 {MAX_CAPITAL:,.0f}")
-    lo = 0.001 if rule["market"] == "HK" else 0.01  # 最小价位：港股 0.001，A 股 0.01
+    lo = Decimal("0.001" if rule["market"] == "HK" else "0.01")  # 最小价位；float 的 0.01 略大于 0.01
     _check(lo <= entry <= MAX_PRICE, f"买入价必须在 {lo:g} 到 {MAX_PRICE:,.0f} 之间")
     _check(0 < risk_pct <= 100, "风险比例 --risk-pct 必须在 (0, 100] 内")
     _check(0 < max_position_pct <= 100, "最大仓位比例 --max-position-pct 必须在 (0, 100] 内")
-    c, e, s, r, m = (Decimal(str(v)) for v in (capital, entry, stop, risk_pct, max_position_pct))
+    c, e, s, r, m = (Fraction(str(v)) for v in (capital, entry, stop, risk_pct, max_position_pct))
     risk_per_share = e - s
     _check(risk_per_share > 0, "仅支持做多：止损价必须低于买入价")
 
@@ -63,10 +78,10 @@ def size_position(capital: float, entry: float, stop: float | Decimal, risk_pct:
     nd = 3 if rule["market"] == "HK" else 2
     position_value = round(float(shares * e), 2)
     return {
-        "capital": capital, "risk_pct": risk_pct, "entry": entry, "stop": round(float(s), 6),
+        "capital": float(c), "risk_pct": float(r), "entry": float(e), "stop": round(float(s), 6),
         "risk_budget": round(float(c * r / 100), 2), "risk_per_share": round(float(risk_per_share), 6),
         "lot_rule": rule, "shares": shares, "position_value": position_value,
-        "position_pct": ac.pct(position_value, capital), "max_loss": round(float(shares * risk_per_share), 2),
+        "position_pct": ac.pct(position_value, float(c)), "max_loss": round(float(shares * risk_per_share), 2),
         "targets": {f"r{k}": round(float(e + k * risk_per_share), nd) for k in (1, 2, 3)},
         "capped_by": capped_by, "warnings": warnings,
         "profits": [round(float(k * shares * risk_per_share), 2) for k in (1, 2, 3)],  # 只用于 Markdown
@@ -98,13 +113,13 @@ def _sections(d: dict, code: str | None, max_position_pct: float) -> list[tuple[
 
 def _main(argv: list[str] | None) -> int:
     p = argparse.ArgumentParser(description="仓位与止损计算（只用标准库）")
-    p.add_argument("--capital", type=float, required=True, help="总资金（元 / 港元）")
-    p.add_argument("--entry", type=float, required=True, help="计划买入价")
+    p.add_argument("--capital", type=_num, required=True, help="总资金（元 / 港元）")
+    p.add_argument("--entry", type=_num, required=True, help="计划买入价")
     g = p.add_mutually_exclusive_group(required=True)
-    g.add_argument("--stop", type=float, help="止损价")
-    g.add_argument("--stop-pct", type=float, help="止损幅度（%%），止损价 = 买入价 × (1 − 幅度 / 100)")
-    p.add_argument("--risk-pct", type=float, default=1.0, help="单笔风险占总资金的百分比，默认 1")
-    p.add_argument("--max-position-pct", type=float, default=100.0, help="单笔最大仓位百分比，默认 100")
+    g.add_argument("--stop", type=_num, help="止损价")
+    g.add_argument("--stop-pct", type=_num, help="止损幅度（%%），止损价 = 买入价 × (1 − 幅度 / 100)")
+    p.add_argument("--risk-pct", type=_num, default=Decimal(1), help="单笔风险占总资金的百分比，默认 1")
+    p.add_argument("--max-position-pct", type=_num, default=Decimal(100), help="单笔最大仓位百分比，默认 100")
     p.add_argument("--code", help="股票代码，用来确定交易单位")
     p.add_argument("--lot", type=int, help="港股每手股数（港股必填）")
     p.add_argument("--output-dir", default="reports")
@@ -113,14 +128,15 @@ def _main(argv: list[str] | None) -> int:
     stop = args.stop
     if args.stop_pct is not None:
         _check(0 < args.stop_pct < 100, "止损幅度 --stop-pct 必须在 (0, 100) 内")
-        # 十进制计算：浮点下 10 × (1 − 7 / 100) = 9.299999…，每股风险变大，会少算一手
-        stop = Decimal(repr(args.entry)) * (1 - Decimal(repr(args.stop_pct)) / 100)
+        # 精确计算：浮点下 10 × (1 − 7 / 100) = 9.299999…，每股风险变大，会少算一手
+        stop = Fraction(args.entry) * (1 - Fraction(args.stop_pct) / 100)
     rule = lot_rule(args.code, args.lot)
     res = size_position(args.capital, args.entry, stop, args.risk_pct, args.max_position_pct, rule)
     data = {k: v for k, v in res.items() if k not in ("warnings", "profits")}
     code = ac.norm_code(args.code)[0] if args.code else None
-    ac.emit(SKILL, "仓位与止损计算", _sections(res, code, args.max_position_pct), data, as_of=ac.today_cn(),
-            params=vars(args), output_dir=args.output_dir, key=code, warnings=res["warnings"], offline=True)
+    params = {k: float(v) if isinstance(v, Decimal) else v for k, v in vars(args).items()}
+    ac.emit(SKILL, "仓位与止损计算", _sections(res, code, float(args.max_position_pct)), data, as_of=ac.today_cn(),
+            params=params, output_dir=args.output_dir, key=code, warnings=res["warnings"], offline=True)
     return 0
 
 

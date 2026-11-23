@@ -66,13 +66,17 @@ def _measure(rows: list[tuple[date, float]], start: date) -> tuple[float, float,
     return round(cur, 2), percentile(win, cur), {k: round(v, 2) for k, v in stats.items()}
 
 
-def _window(rows: list[tuple[date, float]], end: date, years: int) -> tuple[dict, list[str]]:
-    """窗口为截止日 end 往前 years 年（不是从最后一条数据往前）。"""
-    first, last = rows[0][0], rows[-1][0]
+def _start(end: date, years: int) -> date:
+    """截止日 end 往前 years 年（不是从最后一条数据往前）。"""
     try:
-        start = end.replace(year=end.year - years)
+        return end.replace(year=end.year - years)
     except ValueError:  # 2 月 29 日
-        start = end.replace(year=end.year - years, day=28)
+        return end.replace(year=end.year - years, day=28)
+
+
+def _window(rows: list[tuple[date, float]], start: date, end: date, years: int) -> tuple[dict, list[str]]:
+    """PE 的统计窗口；PE 历史不够长时从第一条 PE 开始。"""
+    first, last = rows[0][0], rows[-1][0]
     warnings = []
     if first > start:
         warnings.append(f"历史数据仅 {(last - first).days / 365.25:.1f} 年，不足 {years} 年，已按全部历史计算")
@@ -115,11 +119,14 @@ def _main(argv: list[str] | None) -> int:
     end = args.date or ac.today_cn()
     pe_rows = _series("index_pe", index_name, index_code, "滚动市盈率", end)
     as_of = pe_rows[-1][0]
-    window, warnings = _window(pe_rows, end, args.years)
+    start = _start(end, args.years)
+    window, warnings = _window(pe_rows, start, end, args.years)
     pe_ttm, pe_p, pe_stats = _measure(pe_rows, window["start"])
     try:
         pb_rows = _series("index_pb", index_name, index_code, "市净率", end)  # 与 PE 一样截到 --date
-        pb, pb_p, pb_stats = _measure(pb_rows, window["start"])
+        pb, pb_p, pb_stats = _measure(pb_rows, start)  # 按请求的窗口取样，不受 PE 历史长短影响
+        if (pb_start := max(start, pb_rows[0][0])) != window["start"]:
+            warnings.append(f"PB 统计窗口为 {pb_start} 至 {end}，与 PE 的统计窗口不同（两者历史长度不同）")
         if (pb_day := pb_rows[-1][0]) != as_of:
             warnings.append(f"PB 数据截至 {pb_day}，{'早' if pb_day < as_of else '晚'}于 PE 数据日期 {as_of}")
     except ac.DataError as e:

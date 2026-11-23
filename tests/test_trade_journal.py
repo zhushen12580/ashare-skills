@@ -301,6 +301,39 @@ def test_cli_stdout_is_utf8_when_piped(tmp_path):
     assert r.returncode == 0 and "平仓笔数" in r.stdout.decode("utf-8") and b"Traceback" not in r.stderr
 
 
+def test_truncated_row_rejected(tmp_path, capsys):
+    j = tmp_path / "short.csv"
+    body = "2026-11-02,000001,buy,10,100,0,\n2026-11-20,000001,buy,10,100\n"
+    j.write_text("date,code,side,price,qty,fee,note\n" + body, encoding="utf-8")
+    assert tj.main(["report", "--journal", str(j), "--output-dir", str(tmp_path / "out")]) == 2
+    err = capsys.readouterr().err
+    assert f"交易日志 {j} 第 3 行无效：少于 7 列" in err and "Traceback" not in err
+    assert not (tmp_path / "out").exists()
+    assert _add(j, *STORY[0]) == 2 and j.read_text(encoding="utf-8").endswith(body)
+
+
+def test_explicitly_empty_optional_fields_ok(tmp_path):
+    j = tmp_path / "j.csv"
+    j.write_text("date,code,side,price,qty,fee,note\n2026-11-02,000001,buy,10,100,,\n", encoding="utf-8")
+    d = _report(j, tmp_path / "out")
+    assert d["open_positions"] == [{"code": "000001", "currency": "CNY", "qty": 100, "avg_cost": 10.0}]
+
+
+def test_unrepresentable_payoff_ratio_flagged(tmp_path, capsys):
+    j = tmp_path / "ratio.csv"
+    j.write_text("date,code,side,price,qty,fee,note\n2026-11-01,000001,buy,2e-320,1,0,\n"
+                 "2026-11-02,000001,sell,1e-320,1,0,\n2026-11-03,000001,buy,1,1,0,\n2026-11-04,000001,sell,2,1,0,\n",
+                 encoding="utf-8")
+    assert tj.main(["report", "--journal", str(j), "--output-dir", str(tmp_path / "out")]) == 0
+    doc = read_only_json(tmp_path / "out", PREFIX)
+    s = doc["data"]["summary"]
+    assert (s["trades"], s["wins"], s["losses"], s["win_rate"], s["total_pnl"]) == (2, 1, 1, 50.0, 1.0)
+    assert s["payoff_ratio"] is None and doc["data"]["by_currency"][0]["payoff_ratio"] is None
+    assert any("盈亏比超出可表示范围" in w for w in doc["warnings"])
+    md = capsys.readouterr().out
+    assert "盈亏比超出可表示范围" in md and "盈亏比：-" in md and "## 当前持仓" in md
+
+
 @pytest.mark.parametrize("body, line", [
     ("2026-11-20,000001,buy,10,100,0," + "x" * 131073 + "\n", 2),  # 超过 csv 模块的字段长度上限
     ('2026-11-20,000001,buy,10,100,0,"unterminated\n2026-11-21,000001,sell,20,100,0,ok\n', 2),  # 引号不成对会吞掉后面的行

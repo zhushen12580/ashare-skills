@@ -36,6 +36,14 @@ def _cents(x: Fraction | None) -> float | None:
     return (cents if x >= 0 else -cents) / 100
 
 
+def _ratio(win: Fraction, loss: Fraction) -> float | None:
+    """平均亏损极小时（例如价格 1e-320），盈亏比超出浮点范围，记为 None，由 _report 提示。"""
+    try:
+        return _cents(win / abs(loss))
+    except OverflowError:
+        return None
+
+
 def _escape_note(note: str) -> str:
     """写入 CSV 前，在以公式字符或单引号开头的备注前加一个单引号，Excel 会把它当文本显示。"""
     return "'" + note if note.startswith((*FORMULA_PREFIXES, "'")) else note
@@ -72,6 +80,7 @@ def load(path: Path) -> list[dict]:
             for r in reader:
                 try:
                     _check(None not in r, f"多于 {len(COLUMNS)} 列（备注含逗号时需加引号）")
+                    _check(None not in r.values(), f"少于 {len(COLUMNS)} 列（fee、note 可以留空，但逗号不能省）")
                     rows.append(_validate({
                         "date": ac.parse_date(r["date"]), "code": r["code"], "side": r["side"],
                         "price": float(r["price"]), "qty": int(r["qty"]), "fee": float(r["fee"] or 0),
@@ -129,7 +138,7 @@ def summarize(closed: list[dict]) -> dict:
     out = {"currency": next(iter(currencies)) if len(currencies) == 1 else None,
            "trades": len(pnls), "wins": len(wins), "losses": len(losses), "win_rate": ac.pct(len(wins), len(pnls)),
            "total_pnl": _cents(sum(pnls)), "avg_win": _cents(avg_win), "avg_loss": _cents(avg_loss),
-           "payoff_ratio": _cents(avg_win / abs(avg_loss)) if wins and losses else None,
+           "payoff_ratio": _ratio(avg_win, avg_loss) if wins and losses else None,
            "max_loss": _cents(min(losses, default=None))}
     return {**out, **dict.fromkeys(MONEY_FIELDS)} if len(currencies) > 1 else out
 
@@ -223,8 +232,11 @@ def _report(args) -> int:
               if (args.start is None or c["date"] >= args.start) and (args.end is None or c["date"] <= args.end)]
     data = {"closed": [_rounded(c) for c in closed], "summary": summarize(closed), "by_currency": _by_currency(closed),
             "by_code": _by_code(closed), "open_positions": open_positions}
+    warnings = [f"{CURRENCY_LABELS[b['currency']]}平仓的盈亏比超出可表示范围（平均亏损接近 0），记为不可用"
+                for b in data["by_currency"] if b["wins"] and b["losses"] and b["payoff_ratio"] is None]
     ac.emit(SKILL, "交易日志与绩效统计", _sections(data, args.start, args.end), data,
-            as_of=args.end or ac.today_cn(), params=vars(args), output_dir=args.output_dir, offline=True)
+            as_of=args.end or ac.today_cn(), params=vars(args), output_dir=args.output_dir, warnings=warnings,
+            offline=True)
     return 0
 
 

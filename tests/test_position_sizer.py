@@ -91,6 +91,23 @@ def test_float_noise_does_not_lose_a_share(tmp_path, capital, shares):
     assert (d["shares"], d["capped_by"]) == (shares, None)
 
 
+@pytest.mark.parametrize("entry,shares", [("10.0000000000000001", 1900), ("10." + "0" * 40 + "1", 1900),
+                                          ("10." + "0" * 40, 2000)])
+def test_input_precision_kept(tmp_path, entry, shares):
+    # float 会把 10.0000000000000001 读成 10：2000 股按实际买入价的亏损超出 1000 元风险预算
+    d = _data(tmp_path, "--capital", "100000", "--risk-pct", "1", "--entry", entry, "--stop", "9.5")
+    assert d["shares"] == shares and d["max_loss"] <= d["risk_budget"] == 1000.0 and d["entry"] == 10.0
+
+
+@pytest.mark.parametrize("args", [["--entry", "10." + "0" * 1000 + "1", "--stop", "9.5"],
+                                  ["--entry", "10", "--stop", "9.5", "--risk-pct", "1e-999999999"],
+                                  ["--entry", "10", "--stop", "sNaN"], ["--entry", "10", "--stop", "abc"]])
+def test_unsupported_precision_rejected(tmp_path, capsys, args):
+    assert ps.main(["--capital", "100000", *args, "--output-dir", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert ("小数位数不能超过 1000 位" in err or "不是有效的数字" in err) and "Traceback" not in err
+
+
 def test_tiny_risk_is_valid(tmp_path):
     d = _data(tmp_path, "--capital", "100000", "--entry", "10", "--stop", "9.99999")
     assert (d["shares"], d["capped_by"], d["max_loss"]) == (10000, "capital", 0.1)

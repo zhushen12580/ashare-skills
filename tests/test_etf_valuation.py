@@ -169,6 +169,22 @@ def test_newer_pb_inside_window_counted(tmp_path, monkeypatch):
     assert (d["pb"], d["pb_percentile"], d["pb_stats"]) == (2.0, 50.0, {"min": 2.0, "median": 2.5, "max": 3.0})
 
 
+def test_short_pe_history_does_not_cut_pb(tmp_path, monkeypatch):
+    # PE 只有半年历史时，PB 仍按 --date 往前 1 年（2025-11-22 起）取样，三条都在窗口内
+    fx = tmp_path / "fx"
+    fx.mkdir()
+    (fx / "index_pe__000300.csv").write_text("日期,滚动市盈率\n2026-06-01,20\n2026-11-20,10\n", encoding="utf-8")
+    (fx / "index_pb__000300.csv").write_text("日期,市净率\n2026-01-01,1\n2026-11-20,2\n2026-11-21,1.5\n",
+                                             encoding="utf-8")
+    monkeypatch.setenv(ev.ac.FIXTURES_ENV, str(fx))
+    assert ev.main(["--code", "510300", "--date", "20261122", "--years", "1", "--output-dir", str(tmp_path / "out")]) == 0
+    doc = read_only_json(tmp_path / "out", PREFIX)
+    d = doc["data"]
+    assert (d["pe_percentile"], d["window"]["start"]) == (50.0, "2026-06-01")
+    assert "PB 统计窗口为 2026-01-01 至 2026-11-22，与 PE 的统计窗口不同（两者历史长度不同）" in doc["warnings"]
+    assert (d["pb"], d["pb_percentile"], d["pb_stats"]) == (1.5, 66.67, {"min": 1.0, "median": 1.5, "max": 2.0})
+
+
 def test_window_anchored_to_cutoff(demo, tmp_path):
     assert ev.main(["--code", "510300", "--date", "20261122", "--years", "1", "--output-dir", str(tmp_path)]) == 0
     doc = read_only_json(tmp_path, PREFIX)
