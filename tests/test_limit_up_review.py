@@ -105,3 +105,28 @@ def test_only_invalid_streak_ok(replay_copy, tmp_path):
     assert lu.main(["--date", "20261120", "--output-dir", str(out)]) == 0
     d = read_only_json(out, PREFIX)["data"]
     assert (d["limit_up"], d["max_streak"], d["ladder"]) == (1, None, [])
+
+
+@pytest.mark.parametrize("pool, limit_up, max_streak, first", [
+    (",Sample,Test\n", 1, None, 0),
+    (",甲,test\n2,乙,test\n1,丙,test\n", 3, 2, 1),
+])
+def test_missing_streak_flagged(replay_copy, tmp_path, capsys, pool, limit_up, max_streak, first):
+    replay_copy(files={"zt_pool__20261120.csv": "连板数,名称,所属行业\n" + pool})
+    out = tmp_path / "out"
+    assert lu.main(["--date", "20261120", "--output-dir", str(out)]) == 0
+    doc = read_only_json(out, PREFIX)
+    d = doc["data"]
+    assert (d["limit_up"], d["max_streak"], d["streak_missing"]) == (limit_up, max_streak, 1)
+    assert d["previous"]["count"] == 50 and d["promotion_rate"] is None
+    assert any("连板数缺失" in w and "晋级率" in w for w in doc["warnings"])
+    md = capsys.readouterr().out
+    assert "其余为首板" not in md
+    assert f"首板 {first} 家；另有 1 家连板数缺失" in md
+    assert "晋级率：不可用（1 家涨停股连板数缺失）" in md
+
+
+def test_no_missing_streak_reports_zero(demo, tmp_path, capsys):
+    assert lu.main(["--date", "20261120", "--output-dir", str(tmp_path)]) == 0
+    assert read_only_json(tmp_path, PREFIX)["data"]["streak_missing"] == 0
+    assert "合计 15 家；其余为首板。" in capsys.readouterr().out

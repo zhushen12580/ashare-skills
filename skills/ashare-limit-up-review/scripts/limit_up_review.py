@@ -19,7 +19,7 @@ def pool_stats(df) -> dict:
             "ladder": [{"streak": int(s), "count": int((streak == s).sum()), "names": names[streak == s].tolist()}
                        for s in sorted(streak[streak >= 2].unique(), reverse=True)],
             "industries": [{"industry": k, "count": int(v)} for k, v in top],
-            "multi_board": int((streak >= 2).sum())}
+            "multi_board": int((streak >= 2).sum()), "streak_missing": int(streak.isna().sum())}
 
 
 def previous_stats(df) -> dict:
@@ -40,8 +40,10 @@ def _sections(d: dict) -> list[tuple[str, str]]:
     def count(x) -> str:
         return NA if x is None else f"{x} 家"
 
+    missing = d["streak_missing"]
     seal = NA if d["broken"] is None else ac.fmt_pct(d["seal_rate"])
-    promo = NA if d["previous"] is None else ac.fmt_pct(d["promotion_rate"])
+    promo = NA if d["previous"] is None else (f"不可用（{missing} 家涨停股连板数缺失）" if missing
+                                              else ac.fmt_pct(d["promotion_rate"]))
     overview = "\n".join([
         f"- 涨停：{count(d['limit_up'])}",
         f"- 炸板：{count(d['broken'])}",
@@ -52,7 +54,10 @@ def _sections(d: dict) -> list[tuple[str, str]]:
     ])
     ladder = ac.md_table(["连板数", "家数", "股票"],
                          [[f"{g['streak']} 板", g["count"], "、".join(n or "（名称缺失）" for n in g["names"])] for g in d["ladder"]])
-    ladder += f"\n\n只列连板数 ≥2 的股票，合计 {sum(g['count'] for g in d['ladder'])} 家；其余为首板。"
+    multi = sum(g["count"] for g in d["ladder"])
+    rest = (f"首板 {d['limit_up'] - multi - missing} 家；另有 {missing} 家连板数缺失，无法判断是否连板。" if missing
+            else "其余为首板。")
+    ladder += f"\n\n只列连板数 ≥2 的股票，合计 {multi} 家；{rest}"
     inds = ac.md_table(["行业", "涨停家数", "占涨停比"],
                        [[i["industry"], i["count"], ac.fmt_pct(ac.pct(i["count"], d["limit_up"]))]
                         for i in d["industries"]])
@@ -88,11 +93,14 @@ def _main(argv: list[str] | None) -> int:
     broken = _aux("zt_broken", key, "炸板池", len, warnings)
     limit_down = _aux("zt_down", key, "跌停池", len, warnings)
     previous = _aux("zt_previous", key, "昨日涨停池", previous_stats, warnings)
+    if stats["streak_missing"]:  # 缺失的可能是连板股，≥2 板家数不精确，晋级率不能照算
+        warnings.append(f"{stats['streak_missing']} 家涨停股的连板数缺失或无效，未计入连板梯队，晋级率记为不可用")
     data = {"date": day, "limit_up": stats["limit_up"], "broken": broken, "limit_down": limit_down,
             "seal_rate": None if broken is None else ac.pct(stats["limit_up"], stats["limit_up"] + broken),
-            "max_streak": stats["max_streak"], "ladder": stats["ladder"], "industries": stats["industries"],
-            "previous": previous,
-            "promotion_rate": None if previous is None else ac.pct(stats["multi_board"], previous["count"])}
+            "max_streak": stats["max_streak"], "streak_missing": stats["streak_missing"], "ladder": stats["ladder"],
+            "industries": stats["industries"], "previous": previous,
+            "promotion_rate": None if previous is None or stats["streak_missing"]
+            else ac.pct(stats["multi_board"], previous["count"])}
     ac.emit(SKILL, "涨停复盘", _sections(data), data, as_of=day, params=vars(args), output_dir=args.output_dir,
             warnings=warnings)
     return 0

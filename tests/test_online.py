@@ -5,15 +5,17 @@ from conftest import load_script
 
 pytestmark = pytest.mark.online
 
+# 东方财富 push2 对短时间内的连续请求按 IP 限流（akshare 注释：翻页约 5 页即封）。按 push2 请求数从少到多排列：
+# a_spot 要翻约 55 页，两个用它的用例放最后，免得它触发的限流让排在后面的用例连带失败
 CASES = [
-    ("ashare-market-breadth", "market_breadth", []),
-    ("ashare-sector-rotation", "sector_rotation", []),
     ("ashare-connect-flow", "connect_flow", []),
     ("ashare-limit-up-review", "limit_up_review", []),
-    ("ashare-technical-analysis", "technical_analysis", ["--code", "600519"]),
-    ("ashare-dividend-screener", "dividend_screener", []),
     ("ashare-earnings-calendar", "earnings_calendar", []),
     ("ashare-etf-valuation", "etf_valuation", ["--code", "510300"]),
+    ("ashare-technical-analysis", "technical_analysis", ["--code", "600519"]),
+    ("ashare-sector-rotation", "sector_rotation", []),
+    ("ashare-market-breadth", "market_breadth", []),
+    ("ashare-dividend-screener", "dividend_screener", []),
 ]
 
 
