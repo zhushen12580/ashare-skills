@@ -58,3 +58,13 @@ def replay_copy(tmp_path, monkeypatch):
         return fx
 
     return make
+
+
+@pytest.fixture(autouse=True)
+def _offline_datacenter(request, monkeypatch):
+    """离线测试不联网：本模块自己实现的东方财富数据中心请求（备用源）一律失败，联网冒烟测试除外。"""
+    if request.node.get_closest_marker("online") is None:
+        def offline(params):
+            raise ConnectionError("离线测试不联网")
+
+        monkeypatch.setattr(ac, "_dc_get", offline)

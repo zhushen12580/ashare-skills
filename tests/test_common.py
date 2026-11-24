@@ -381,3 +381,68 @@ def test_latest_trade_date(tmp_path, monkeypatch):
     assert ac.latest_trade_date(date(2026, 11, 20)) == date(2026, 11, 20)
     with pytest.raises(ac.DataError, match="2020-01-01"):
         ac.latest_trade_date(date(2020, 1, 1))
+
+
+def test_fetch_replay_unreadable_file(tmp_path, monkeypatch):
+    # 回放文件被其他进程独占打开（Windows 上表现为 PermissionError）：数据错误，退出码 3，报出文件路径
+    (tmp_path / "a_spot.csv").write_text("代码\n600519\n", encoding="utf-8")
+    monkeypatch.setenv(ac.FIXTURES_ENV, str(tmp_path))
+
+    def locked(path, **kw):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(pd, "read_csv", locked)
+    with pytest.raises(ac.DataError, match="回放文件无法读取") as ei:
+        ac.fetch("a_spot")
+    assert "a_spot.csv" in str(ei.value)
+
+
+def test_with_backup():
+    def fail(msg):
+        def f():
+            raise ac.DataError(msg)
+        return f
+
+    assert ac.with_backup(lambda: 1, fail("不该调用"), "改用备用") == (1, None)
+    result, note = ac.with_backup(fail("主源限流"), lambda: 2, "已改用备用源 X")
+    assert result == 2 and note == "主数据源获取失败（主源限流），已改用备用源 X"
+    with pytest.raises(ac.DataError, match="主源限流；备用数据源也失败：备用断了"):
+        ac.with_backup(fail("主源限流"), fail("备用断了"), "已改用备用源 X")
+
+    def missing_dep():
+        raise ImportError("akshare")
+
+    with pytest.raises(ImportError):  # 缺少依赖不换源，照常退出码 4
+        ac.with_backup(missing_dep, lambda: 2, "已改用备用源 X")
+
+
+def _dc_rows(day, codes):
+    return [{"TRADE_DATE": f"{day} 00:00:00", "SECURITY_CODE": c, "SECURITY_NAME_ABBR": f"股{c}", "CLOSE_PRICE": 10.5,
+             "CHANGE_RATE": 1.25, "TOTAL_MARKET_CAP": 1e10, "PE_TTM": 12.5} for c in codes]
+
+
+def test_fetch_live_datacenter_valuation(monkeypatch):
+    calls = []
+
+    def fake_get(params):
+        calls.append(params)
+        if params["pageSize"] == "1":  # 第一次请求：找最近一个已发布的交易日
+            return {"pages": 9, "data": _dc_rows("2026-11-24", ["000001"])}
+        page = int(params["pageNumber"])
+        return {"pages": 2, "data": _dc_rows("2026-11-24", ["000001", "000002"] if page == 1 else ["920001"])}
+
+    monkeypatch.setattr(ac, "_dc_get", fake_get)
+    _fake_ak(monkeypatch)  # akshare 中没有这个函数，由本模块实现
+    df = ac.fetch("a_spot_dc")
+    assert list(df.columns) == ["交易日", "代码", "名称", "最新价", "涨跌幅", "总市值", "市盈率-TTM"]
+    assert df["代码"].tolist() == ["000001", "000002", "920001"] and set(df["交易日"]) == {"2026-11-24"}
+    assert df.loc[0, "最新价"] == "10.5" and df.loc[0, "市盈率-TTM"] == "12.5"
+    assert calls[0]["filter"].startswith("(TRADE_DATE>=") and calls[0]["sortTypes"] == "-1"
+    assert [c.get("pageNumber") for c in calls[1:]] == ["1", "2"]
+    assert all(c["filter"] == "(TRADE_DATE='2026-11-24')" for c in calls[1:])
+
+
+def test_fetch_live_datacenter_no_data_is_empty(monkeypatch):
+    monkeypatch.setattr(ac, "_dc_get", lambda params: None)  # 东方财富没有数据时 result 为 null
+    _fake_ak(monkeypatch)
+    assert ac.fetch("a_spot_dc").empty
