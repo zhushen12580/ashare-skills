@@ -102,3 +102,11 @@ def test_streak_uses_unrounded_net(replay_copy, tmp_path, capsys):
     sb = read_only_json(tmp_path / "out", PREFIX)["data"]["southbound"]
     assert sb["streak"] == 1 and [x["net_buy"] for x in sb["daily"]] == [-0.0, 0.0]
     assert "连续 1 日净买入" in capsys.readouterr().out
+
+
+def test_non_finite_summary_count_is_null(replay_copy, tmp_path):
+    text = (DEMO / "hsgt_summary.csv").read_text(encoding="utf-8").replace(",817,33,282,", ",inf,33,-inf,")
+    replay_copy(files={"hsgt_summary.csv": text})
+    assert cf.main(["--date", "20261120", "--output-dir", str(tmp_path / "out")]) == 0
+    row = read_only_json(tmp_path / "out", PREFIX)["data"]["summary"][0]
+    assert (row["board"], row["up"], row["flat"], row["down"]) == ("沪股通", None, 33, None)

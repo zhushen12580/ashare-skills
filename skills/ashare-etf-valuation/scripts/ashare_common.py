@@ -263,8 +263,9 @@ def fetch(name: str, key: str | None = None, **kwargs):
 
 
 def to_num(series):
+    """inf、-inf 也当缺失：数据源的数值列不会是无穷大，留着会让 int() 溢出、分位和均值失真。"""
     import pandas as pd
-    return pd.to_numeric(series, errors="coerce")
+    return pd.to_numeric(series, errors="coerce").replace([math.inf, -math.inf], math.nan)
 
 
 def to_date(series):

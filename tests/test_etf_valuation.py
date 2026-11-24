@@ -190,6 +190,22 @@ def test_short_pe_history_does_not_cut_pb(tmp_path, monkeypatch):
     assert (d["pb"], d["pb_percentile"], d["pb_stats"]) == (1.5, 66.67, {"min": 1.0, "median": 1.5, "max": 2.0})
 
 
+def test_non_finite_observations_ignored(tmp_path, monkeypatch, capsys):
+    # inf 不是有效估值：跳过它，当前值取 2026-11-19 的那一条
+    fx = tmp_path / "fx"
+    fx.mkdir()
+    (fx / "index_pe__000300.csv").write_text("日期,滚动市盈率\n2026-11-19,10\n2026-11-20,inf\n", encoding="utf-8")
+    (fx / "index_pb__000300.csv").write_text("日期,市净率\n2026-11-19,1.5\n2026-11-20,-inf\n", encoding="utf-8")
+    monkeypatch.setenv(ev.ac.FIXTURES_ENV, str(fx))
+    assert ev.main(["--code", "510300", "--date", "20261120", "--output-dir", str(tmp_path / "out")]) == 0
+    md = capsys.readouterr().out
+    doc = read_only_json(tmp_path / "out", PREFIX)
+    d = doc["data"]
+    assert doc["as_of"] == "2026-11-19" and (d["pe_ttm"], d["pe_percentile"]) == (10.0, 100.0)
+    assert d["pe_stats"] == {"min": 10.0, "median": 10.0, "max": 10.0} and d["pb"] == 1.5
+    assert "PE（TTM）：10.00，历史分位 100.00%" in md and "inf" not in md
+
+
 def test_window_anchored_to_cutoff(demo, tmp_path):
     assert ev.main(["--code", "510300", "--date", "20261122", "--years", "1", "--output-dir", str(tmp_path)]) == 0
     doc = read_only_json(tmp_path, PREFIX)

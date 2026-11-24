@@ -99,6 +99,21 @@ def test_input_precision_kept(tmp_path, entry, shares):
     assert d["shares"] == shares and d["max_loss"] <= d["risk_budget"] == 1000.0 and d["entry"] == 10.0
 
 
+def test_params_record_exact_inputs(tmp_path, capsys):
+    # 按 JSON 记录的参数重跑，得到同样的股数；float 会把买入价记成 10.0，重跑得 2000 股
+    assert ps.main(["--capital", "1E+5", "--risk-pct", "1", "--entry", "10.0000000000000001", "--stop", "9.5",
+                    "--output-dir", str(tmp_path / "a")]) == 0
+    md = capsys.readouterr().out
+    doc = read_only_json(tmp_path / "a", PREFIX)
+    p = doc["params"]
+    assert (p["capital"], p["risk_pct"], p["entry"], p["stop"], p["stop_pct"]) == ("1E+5", "1", "10.0000000000000001",
+                                                                                   "9.5", None)
+    assert "| 买入价 | 10.0000000000000001 |" in md and "| 总资金 | 100,000.00 元 |" in md
+    argv = [x for k in ("capital", "risk_pct", "max_position_pct", "entry", "stop") for x in (f"--{k.replace('_', '-')}", p[k])]
+    assert ps.main([*argv, "--output-dir", str(tmp_path / "b")]) == 0
+    assert read_only_json(tmp_path / "b", PREFIX)["data"] == doc["data"] and doc["data"]["shares"] == 1900
+
+
 @pytest.mark.parametrize("args", [["--entry", "10." + "0" * 1000 + "1", "--stop", "9.5"],
                                   ["--entry", "10", "--stop", "9.5", "--risk-pct", "1e-999999999"],
                                   ["--entry", "10", "--stop", "sNaN"], ["--entry", "10", "--stop", "abc"],

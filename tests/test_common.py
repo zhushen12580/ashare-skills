@@ -360,6 +360,11 @@ def test_to_num_and_to_date():
     assert ac.to_date(pd.Series(["20261121"]))[0] == date(2026, 11, 21)
 
 
+def test_to_num_non_finite_is_missing():
+    s = ac.to_num(pd.Series(["inf", "-inf", "Infinity", "-Infinity", "1e999", "2"]))
+    assert s[:5].isna().all() and s[5] == 2.0
+
+
 def test_find_col():
     df = pd.DataFrame(columns=["序号", "名称", "今日主力净流入-净额", "今日超大单净流入-净额"])
     assert ac.find_col(df, "主力净流入-净额") == "今日主力净流入-净额"

@@ -195,6 +195,16 @@ def test_alignment_uses_full_precision(replay_copy, tmp_path):
     assert d["ma_alignment"] == "多头排列"
 
 
+@pytest.mark.parametrize("volume", ["inf", "-inf"])
+def test_non_finite_volume_is_missing(replay_copy, tmp_path, capsys, volume):
+    replay_copy(files={"a_hist__600519.csv": f"日期,收盘,最高,最低,成交量,涨跌幅\n2026-11-20,10,11,9,{volume},1\n"})
+    assert _run("600519", "20261120", tmp_path) == 0
+    md = capsys.readouterr().out
+    d = read_only_json(tmp_path, PREFIX)["data"]
+    assert d["last"]["volume"] is None and d["volume_ratio"] is None
+    assert "| 2026-11-20 | 10.00 | 1.00% | - | - |" in md and "inf" not in md
+
+
 def test_missing_code_chinese_diagnostic(tmp_path, capsys):
     assert ta.main(["--output-dir", str(tmp_path)]) == 2
     err = capsys.readouterr().err

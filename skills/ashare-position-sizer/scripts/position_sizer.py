@@ -76,16 +76,23 @@ def size_position(capital: float | Decimal, entry: float | Decimal, stop: float 
     }
 
 
-def _sections(d: dict, code: str | None, max_position_pct: float) -> list[tuple[str, str]]:
+def _exact(x: Decimal, nd: int = 2, comma: bool = False) -> str:
+    """输入参数原样显示，至少 nd 位小数：10.0000000000000001 显示成 10.00 就和计算股数对不上。"""
+    return f"{x:{',' if comma else ''}.{max(nd, -x.as_tuple().exponent)}f}"
+
+
+def _sections(d: dict, code: str | None, args) -> list[tuple[str, str]]:
     rule = d["lot_rule"]
     nd, unit = (3, "港元") if rule["market"] == "HK" else (2, "元")
+    max_position_pct = float(args.max_position_pct)
 
     def money(x) -> str:
         return f"{ac.fmt_num(x, comma=True)} {unit}"
 
-    inputs = [["代码", code or "未指定"], ["交易单位", rule["desc"]], ["总资金", money(d["capital"])],
-              ["单笔风险比例", ac.fmt_pct(d["risk_pct"])], ["最大仓位比例", ac.fmt_pct(max_position_pct)],
-              ["买入价", ac.fmt_num(d["entry"], nd)], ["止损价", ac.fmt_num(d["stop"], nd)]]
+    stop = ac.fmt_num(d["stop"], nd) if args.stop is None else _exact(args.stop, nd)  # --stop-pct 时为算出的止损价
+    inputs = [["代码", code or "未指定"], ["交易单位", rule["desc"]], ["总资金", f"{_exact(args.capital, comma=True)} {unit}"],
+              ["单笔风险比例", f"{_exact(args.risk_pct)}%"], ["最大仓位比例", f"{_exact(args.max_position_pct)}%"],
+              ["买入价", _exact(args.entry, nd)], ["止损价", stop]]
     lots = f"（{d['shares'] // rule['step']} 手）" if rule["step"] > 1 else ""
     result = [f"- 风险预算：{money(d['risk_budget'])}", f"- 每股风险：{d['risk_per_share']:.6f}".rstrip("0").rstrip(".") + f" {unit}",
               f"- 计算股数：{d['shares']} 股{lots}", f"- 仓位金额：{money(d['position_value'])}",
@@ -122,9 +129,10 @@ def _main(argv: list[str] | None) -> int:
     res = size_position(args.capital, args.entry, stop, args.risk_pct, args.max_position_pct, rule)
     data = {k: v for k, v in res.items() if k not in ("warnings", "profits")}
     code = ac.norm_code(args.code)[0] if args.code else None
-    params = {k: float(v) if isinstance(v, Decimal) else v for k, v in vars(args).items()}
-    ac.emit(SKILL, "仓位与止损计算", _sections(res, code, float(args.max_position_pct)), data, as_of=ac.today_cn(),
-            params=params, output_dir=args.output_dir, key=code, warnings=res["warnings"], offline=True)
+    # params 中的数字按输入原样记成字符串（emit 把 Decimal 转成 str）：转成 float 后 10.0000000000000001 会变成 10.0，
+    # 按记录的参数重跑得到不同的股数
+    ac.emit(SKILL, "仓位与止损计算", _sections(res, code, args), data, as_of=ac.today_cn(),
+            params=vars(args), output_dir=args.output_dir, key=code, warnings=res["warnings"], offline=True)
     return 0
 
 

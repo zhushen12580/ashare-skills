@@ -13,5 +13,6 @@ playwright-report/
 reports/
 out/
 trade_journal.csv
+trade_journal.csv.lock
 .coverage
 .ruff_cache/

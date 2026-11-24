@@ -59,6 +59,8 @@ python "${CLAUDE_SKILL_DIR}/scripts/trade_journal.py" report --journal trade_jou
 
 日志 CSV 的列固定为 `date,code,side,price,qty,fee,note`，UTF-8（带 BOM）编码，可以用 Excel 打开查看；手工编辑后请另存为「CSV UTF-8」。每行必须正好 7 列：`fee` 和 `note` 可以留空（`fee` 留空按 0 计），但分隔的逗号不能省，少列或多列的行会被拒绝，并报出文件和行号。
 
+多个 `add` 同时写同一个日志时，按先后逐个校验持仓并写入，不会同时卖出同一笔持仓。为此 `add` 会在日志旁边建一个空文件 `<日志文件名>.lock`（例如 `trade_journal.csv.lock`），可以不管它，但不要在 `add` 运行时删除。
+
 退出码：0 成功；2 输入错误（例如卖出数量超过当时持仓、日期格式不对、日志文件找不到或格式不对），错误信息为中文，写在 stderr，此时日志文件不会被改动。
 
 ## 输出解读

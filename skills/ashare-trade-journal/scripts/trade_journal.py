@@ -3,8 +3,10 @@
 import argparse
 import csv
 import math
+import os
 import sys
 from collections import defaultdict
+from contextlib import contextmanager
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -194,11 +196,42 @@ def _sections(d: dict, start, end) -> list[tuple[str, str]]:
     ]
 
 
+@contextmanager
+def _locked(path: Path):
+    """跨进程串行执行 add 的「重放校验 + 追加」：并发卖出不能都通过同一份持仓校验。
+    锁加在旁边的 <日志>.lock 上，用完不删：删掉再新建，正在等锁的进程和新进程会各锁一个文件。"""
+    lock = path.with_name(path.name + ".lock")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        f = open(lock, "a+b")
+    except OSError as e:
+        raise ac.UsageError(f"无法写入交易日志 {path}：{e}") from e
+    with f:
+        if os.name != "nt":
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)  # 关闭文件时自动释放
+            yield
+            return
+        import msvcrt
+        for _ in range(6):  # LK_LOCK 每次最多等约 10 秒
+            try:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+                break
+            except OSError:
+                pass
+        else:
+            raise ac.UsageError(f"交易日志 {path} 正被其他进程写入，等待超过 1 分钟，请稍后重试")
+        try:
+            yield
+        finally:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 def _append(path: Path, t: dict) -> None:
     new = not path.exists()
     try:
-        if new:
-            path.parent.mkdir(parents=True, exist_ok=True)
         lead = "" if new or path.read_bytes().endswith(b"\n") else "\r\n"  # 手工编辑后末行可能没有换行
         # 新文件用 utf-8-sig 写 BOM；追加用 utf-8，不能写第二个 BOM
         with open(path, "w" if new else "a", encoding="utf-8-sig" if new else "utf-8", newline="") as f:
@@ -215,8 +248,9 @@ def _add(args) -> int:
     t = _validate({"date": args.date or ac.today_cn(), "code": args.code, "side": args.side, "price": args.price,
                    "qty": args.qty, "fee": args.fee, "note": args.note})
     path = Path(args.journal)
-    replay([*(load(path) if path.exists() else []), t])  # 持仓为负时抛 UsageError，不写文件
-    _append(path, t)
+    with _locked(path):
+        replay([*(load(path) if path.exists() else []), t])  # 持仓为负时抛 UsageError，不写文件
+        _append(path, t)
     nd = 3 if len(t["code"]) == 5 else 2  # 归一化后港股 5 位、A 股 6 位
     print(f"已记录：{t['date']} {SIDES[t['side']]} {t['code']} {t['qty']} 股 @ {ac.fmt_num(t['price'], nd)}，"
           f"费用 {ac.fmt_num(t['fee'])}")

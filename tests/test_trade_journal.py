@@ -387,3 +387,18 @@ def test_unusable_price_rejected(tmp_path, capsys, value):
     err = capsys.readouterr().err
     assert f"交易日志 {j} 第 2 行无效" in err and "Traceback" not in err
     assert _add(j, "--code", "000001", "--side", "buy", "--price", value, "--qty", "100") == 2
+
+
+def test_concurrent_sells_serialized(tmp_path):
+    # 8 个进程同时卖出全部持仓：校验和追加必须串行，只能成功一笔，日志仍然可以出报告
+    j = tmp_path / "race.csv"
+    j.write_text("\n".join(["date,code,side,price,qty,fee,note", *["2026-11-19,600000,buy,1,1,0,"] * 10000,
+                            "2026-11-19,000001,buy,10,100,0,"]) + "\n", encoding="utf-8")
+    argv = [sys.executable, str(SCRIPT), "add", "--journal", str(j), "--date", "20261120", "--code", "000001",
+            "--side", "sell", "--qty", "100", "--price", "11"]
+    procs = [subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) for _ in range(8)]
+    results = [(p.wait(timeout=120), p.stderr.read().decode("utf-8")) for p in procs]
+    assert sorted(rc for rc, _ in results) == [0] + [2] * 7, results
+    assert all("卖出数量超过持仓" in err for rc, err in results if rc == 2)
+    assert [r["side"] for r in csv_rows(j)].count("sell") == 1
+    assert _report(j, tmp_path / "out")["summary"]["trades"] == 1
