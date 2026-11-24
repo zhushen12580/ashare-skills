@@ -215,8 +215,84 @@ ALIASES = {
     "a_hist": ["stock_zh_a_hist_em", "stock_zh_a_hist"], "hk_hist": ["stock_hk_hist_em", "stock_hk_hist"],
     "dividend_plan": ["stock_fhps_em"], "report_schedule": ["stock_yysj_em"],
     "earnings_forecast": ["stock_yjyg_em"], "index_pe": ["stock_index_pe_lg"], "index_pb": ["stock_index_pb_lg"],
+    # 备用源：主源走东方财富 push2 行情服务器，按 IP 限流很严；备用源不经过 push2，口径不同，由 with_backup 启用
+    "a_spot_dc": ["stock_value_all_em"], "a_hist_tx": ["stock_zh_a_hist_tx"],
+    "ths_industry_flow": ["stock_fund_flow_industry"], "ths_concept_flow": ["stock_fund_flow_concept"],
 }
 DEFAULT_KWARGS = {"index_spot": {"symbol": "沪深重要指数"}, "report_schedule": {"symbol": "沪深A股"}}
+DC_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+DC_VALUE_COLUMNS = {"TRADE_DATE": "交易日", "SECURITY_CODE": "代码", "SECURITY_NAME_ABBR": "名称", "CLOSE_PRICE": "最新价",
+                    "CHANGE_RATE": "涨跌幅", "TOTAL_MARKET_CAP": "总市值", "PE_TTM": "市盈率-TTM"}
+SPOT_BACKUP_NOTE = ("已改用东方财富数据中心的日终估值数据（报告日期为该数据的交易日）：价格为收盘价，没有成交额，"
+                    "停牌股无法区分（计入平盘），市盈率为 TTM")
+
+
+def _dc_get(params: dict):
+    """东方财富数据中心（datacenter-web，不经过 push2）的一次查询，返回 result；没有数据时为 None。"""
+    import requests
+
+    r = requests.get(DC_URL, params={**params, "source": "WEB", "client": "WEB"}, timeout=15)
+    r.raise_for_status()
+    return r.json()["result"]
+
+
+def stock_value_all_em():
+    """全部 A 股最近一个已发布交易日的估值分析（收盘价、涨跌幅、总市值、市盈率 TTM），日终数据。"""
+    import pandas as pd
+
+    base = {"reportName": "RPT_VALUEANALYSIS_DET", "columns": ",".join(DC_VALUE_COLUMNS)}
+    head = _dc_get({**base, "filter": f"(TRADE_DATE>='{today_cn() - timedelta(days=30)}')",
+                    "sortColumns": "TRADE_DATE", "sortTypes": "-1", "pageSize": "1", "pageNumber": "1"})
+    if not head or not head.get("data"):
+        return pd.DataFrame()
+    day = str(head["data"][0]["TRADE_DATE"])[:10]
+    rows, page, pages = [], 1, 1
+    while page <= pages:
+        res = _dc_get({**base, "filter": f"(TRADE_DATE='{day}')", "sortColumns": "SECURITY_CODE", "sortTypes": "1",
+                       "pageSize": "5000", "pageNumber": str(page)})
+        if not res:
+            break
+        rows += res["data"]
+        pages, page = res["pages"], page + 1
+    df = pd.DataFrame(rows, columns=list(DC_VALUE_COLUMNS)).rename(columns=DC_VALUE_COLUMNS)
+    df["交易日"] = df["交易日"].astype(str).str[:10]
+    return df
+
+
+_LOCAL = {"stock_value_all_em": stock_value_all_em}  # akshare 里没有、由本模块实现的数据函数
+
+
+def with_backup(primary, backup, note: str):
+    """先调 primary()，抛 DataError 时改调 backup()；返回 (结果, 提示或 None)。缺少依赖（ImportError）不换源。"""
+    try:
+        return primary(), None
+    except DataError as e:
+        first = e
+    try:
+        return backup(), f"主数据源获取失败（{first}），{note}"
+    except DataError as e:
+        raise DataError(f"{first}；备用数据源也失败：{e}") from e
+
+
+def _nonempty(name: str, **kwargs):
+    df = fetch(name, **kwargs)
+    if df.empty:
+        raise DataError(f"数据源返回空数据：{name}")
+    return df
+
+
+def spot_snapshot():
+    """全部 A 股快照，返回 (表, 数据日期, 提示或 None)。主源 a_spot 是 push2 盘中快照（约 55 页，容易被限流），
+    失败或为空时改用 a_spot_dc；备用表没有的「成交额」列填空，日期取数据里的交易日。"""
+    def backup():
+        df = _nonempty("a_spot_dc")
+        days = [d for d in to_date(df[find_col(df, "交易日")]) if not _na(d)]
+        if not days:
+            raise DataError("a_spot_dc 中没有有效的交易日")
+        return df.assign(成交额=math.nan), max(days)
+
+    (df, as_of), note = with_backup(lambda: (_nonempty("a_spot"), today_cn()), backup, SPOT_BACKUP_NOTE)
+    return df, as_of, note
 
 
 def fetch(name: str, key: str | None = None, **kwargs):
@@ -230,19 +306,22 @@ def fetch(name: str, key: str | None = None, **kwargs):
             raise DataError(f"回放文件不存在：{path}")
         try:
             return pd.read_csv(path, dtype=str, encoding="utf-8-sig")
+        except OSError as e:  # 例如 Windows 上被其他进程独占打开（PermissionError）
+            raise DataError(f"回放文件无法读取：{path}：{e}") from e
         except ValueError as e:  # 含 ParserError、EmptyDataError、UnicodeDecodeError
             raise DataError(f"回放文件无法解析：{path}：{e}") from e
 
     import akshare as ak
 
-    func_name = next((n for n in ALIASES[name] if hasattr(ak, n)), None)
+    funcs = {n: getattr(ak, n, None) or _LOCAL.get(n) for n in ALIASES[name]}
+    func_name = next((n for n, f in funcs.items() if f), None)
     if func_name is None:
         raise DataError(f"akshare 中找不到 {name} 对应的函数（尝试过：{'、'.join(ALIASES[name])}），"
                         "请升级：pip install -U akshare")
     args = {**DEFAULT_KWARGS.get(name, {}), **kwargs}
     for attempt in range(3):
         try:
-            df = getattr(ak, func_name)(**args)
+            df = funcs[func_name](**args)
             break
         except Exception as e:
             # ponytail: 按报错文本识别 akshare 的「接口返回 null、没有数据」（如 data_json["result"]["pages"]）；

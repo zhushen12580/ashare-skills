@@ -126,3 +126,18 @@ def test_filter_and_sort_use_full_precision(replay_copy, tmp_path):
     assert ds.main(["--date", "20261120", "--min-yield", "2.99", "--output-dir", str(tmp_path / "b")]) == 0
     items = read_only_json(tmp_path / "b", PREFIX)["data"]["items"]
     assert [(i["code"], i["dividend_yield"]) for i in items] == [("600001", 10.0), ("600000", 3.0), ("600519", 3.0)]
+
+
+def test_backup_source_uses_pe_ttm(replay_copy, tmp_path, capsys):
+    # push2 快照拿不到时改用数据中心的日终估值：没有动态市盈率，改按市盈率 TTM 过滤，表头和条件都写明
+    replay_copy(drop=["a_spot.csv"], files={"a_spot_dc.csv": (
+        "交易日,代码,名称,最新价,涨跌幅,总市值,市盈率-TTM\n2026-11-20,601988,中国银行,5,0.2,1500000000000,6\n"
+        "2026-11-20,600010,亏损演示,5,0.1,10000000000,-2\n")})
+    out = tmp_path / "out"
+    assert ds.main(["--date", "20261120", "--min-yield", "0", "--output-dir", str(out)]) == 0
+    md = capsys.readouterr().out
+    doc = read_only_json(out, PREFIX)
+    assert doc["as_of"] == "2026-11-20" and md.startswith("# 高股息筛选（2026-11-20）")
+    assert [(i["code"], i["dividend_yield"], i["pe"]) for i in doc["data"]["items"]] == [("601988", 4.8, 6.0)]
+    assert "| 股息率 | 市盈率TTM |" in md and "市盈率TTM ≤ 0 或缺失" in md and "动态市盈率" not in md
+    assert any(w.startswith("主数据源获取失败") and ac.SPOT_BACKUP_NOTE in w for w in doc["warnings"])

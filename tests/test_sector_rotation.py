@@ -1,5 +1,8 @@
 import re
+import sys
+import types
 
+import pandas as pd
 import pytest
 from conftest import DEMO, csv_rows, load_script, read_only_json
 
@@ -94,3 +97,52 @@ def test_main_table_failure_exits_3(replay_copy, tmp_path, capsys, files):
     err = capsys.readouterr().err
     assert ("数据源返回空数据" if files else name) in err and "Traceback" not in err
     assert not (tmp_path / "out").exists()
+
+
+THS_TODAY = ("序号,行业,行业指数,行业-涨跌幅,流入资金,流出资金,净额,公司家数,领涨股,领涨股-涨跌幅,当前价\n"
+             "1,元件,18770.7,2.23,27.67,25.02,2.65,14,演示A,10.01,32.67\n2,保险,1985.54,-1.5,36.7,23,13.69,5,演示B,3.12,35.72\n")
+THS_HEAD = "序号,行业,公司家数,行业指数,阶段涨跌幅,流入资金,流出资金,净额\n"
+
+
+def test_backup_source_ths(replay_copy, tmp_path, capsys):
+    # 东方财富任何一张表拿不到时，3 张表都改用同花顺（两边板块名称不同，不能混用）；资金一栏改为同花顺的资金净额
+    replay_copy(drop=["sector_flow_rank__industry-10d.csv"], files={
+        "ths_industry_flow__today.csv": THS_TODAY,
+        "ths_industry_flow__5d.csv": THS_HEAD + "1,元件,63,1,2.30%,1,1,-7.26\n2,保险,5,1,0.36%,1,1,-0.97\n"
+                                                "3,银行,84,1,-1.16%,1,1,-4.53\n",
+        "ths_industry_flow__10d.csv": THS_HEAD + "1,元件,63,1,5.00%,1,1,1\n2,保险,5,1,-1.00%,1,1,1\n"})
+    assert sr.main(["--output-dir", str(tmp_path)]) == 0
+    md = capsys.readouterr().out
+    doc = read_only_json(tmp_path, PREFIX)
+    d = doc["data"]
+    assert re.findall(r"^## (.+)$", md, re.M) == ["今日涨幅前 10", "今日跌幅前 10", "主力净流入前 10", "轮动象限",
+                                                  "免责声明"]
+    assert "今日资金净额（亿元）" in md and "今日主力净流入（亿元）" not in md
+    assert d["today_top"] == [{"name": "元件", "change_pct": 2.23, "main_inflow_yi": 2.65},
+                              {"name": "保险", "change_pct": -1.5, "main_inflow_yi": 13.69}]
+    assert [i["name"] for i in d["inflow_top"]] == ["保险", "元件"]
+    assert d["quadrants"] == {"持续强势": [{"name": "元件", "r5": 2.3, "prior": 2.7}], "轮动转强": [], "轮动转弱": [],
+                              "持续弱势": [{"name": "保险", "r5": 0.36, "prior": -1.36}]}
+    note = next(w for w in doc["warnings"] if w.startswith("主数据源获取失败"))
+    assert "sector_flow_rank__industry-10d.csv" in note and sr.THS_NOTE in note
+
+
+def test_live_ths_symbols(monkeypatch, tmp_path):
+    calls = []
+
+    def down(**kw):
+        raise ConnectionError("push2 断开")
+
+    def ths(symbol):
+        calls.append(symbol)
+        chg = {"行业-涨跌幅": [1.5]} if symbol == "即时" else {"阶段涨跌幅": ["2.00%" if symbol == "5日排行" else "3.00%"]}
+        return pd.DataFrame({"行业": ["概念甲"], **chg, "净额": [1.25]})
+
+    monkeypatch.setitem(sys.modules, "akshare", types.SimpleNamespace(stock_sector_fund_flow_rank=down,
+                                                                      stock_fund_flow_concept=ths))
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    assert sr.main(["--type", "concept", "--output-dir", str(tmp_path)]) == 0
+    assert calls == ["即时", "5日排行", "10日排行"]
+    d = read_only_json(tmp_path, "ashare-sector-rotation_concept_")["data"]
+    assert d["today_top"] == [{"name": "概念甲", "change_pct": 1.5, "main_inflow_yi": 1.25}]
+    assert d["quadrants"]["持续强势"] == [{"name": "概念甲", "r5": 2.0, "prior": 1.0}]

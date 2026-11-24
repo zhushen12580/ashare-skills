@@ -1,9 +1,13 @@
 import json
 import re
+import sys
+import types
 
 import pandas as pd
 import pytest
 from conftest import DEMO, csv_rows, load_script, read_only_json
+
+import ashare_common as ac
 
 ta = load_script("ashare-technical-analysis", "technical_analysis")
 PREFIX = "ashare-technical-analysis_"
@@ -203,6 +207,47 @@ def test_non_finite_volume_is_missing(replay_copy, tmp_path, capsys, volume):
     d = read_only_json(tmp_path, PREFIX)["data"]
     assert d["last"]["volume"] is None and d["volume_ratio"] is None
     assert "| 2026-11-20 | 10.00 | 1.00% | - | - |" in md and "inf" not in md
+
+
+def test_backup_source_tencent(replay_copy, tmp_path, capsys):
+    # 东方财富日线拿不到时改用腾讯日线：成交量由股换算为手，涨跌幅按相邻收盘价计算，其余指标与主源一致
+    rows = csv_rows(DEMO / "a_hist__600519.csv")
+    tx = "date,open,close,high,low,volume,turnover,amount\n" + "".join(
+        f"{r['日期']},{r['开盘']},{r['收盘']},{r['最高']},{r['最低']},{int(r['成交量']) * 100},0.1,{r['成交额']}\n"
+        for r in rows)
+    fx = replay_copy(files={"a_hist_tx__600519.csv": tx})
+    assert _run("600519", "20261120", tmp_path / "em") == 0
+    (fx / "a_hist__600519.csv").unlink()
+    capsys.readouterr()
+    assert _run("600519", "20261120", tmp_path / "tx") == 0
+    md = capsys.readouterr().out
+    em, doc = read_only_json(tmp_path / "em", PREFIX)["data"], read_only_json(tmp_path / "tx", PREFIX)
+    tx_data = doc["data"]
+    assert {k: v for k, v in tx_data.items() if k != "last"} == {k: v for k, v in em.items() if k != "last"}
+    closes = _closes("a_hist__600519.csv", "2026-11-20")
+    assert tx_data["last"] == {**em["last"], "change_pct": round((closes[-1] / closes[-2] - 1) * 100, 2)}
+    assert any(w.startswith("主数据源获取失败") and ta.TX_NOTE in w for w in doc["warnings"]) and ta.TX_NOTE in md
+
+
+@pytest.mark.parametrize(("code", "symbol"), [("600519", "sh600519"), ("688981", "sh688981"), ("000001", "sz000001"),
+                                              ("300750", "sz300750"), ("920001", "bj920001"), ("430047", "bj430047")])
+def test_live_tencent_symbol(monkeypatch, tmp_path, code, symbol):
+    calls = []
+
+    def down(**kw):
+        raise ConnectionError("push2his 断开")
+
+    def tx(**kw):
+        calls.append(kw)
+        return pd.DataFrame({"date": ["2026-11-19", "2026-11-20"], "close": [10, 11], "high": [11, 12],
+                             "low": [9, 10], "volume": [100000, 200000]})
+
+    monkeypatch.setitem(sys.modules, "akshare", types.SimpleNamespace(stock_zh_a_hist_em=down, stock_zh_a_hist_tx=tx))
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    assert _run(code, "20261120", tmp_path) == 0
+    assert calls[0]["symbol"] == symbol and calls[0]["adjust"] == "qfq" and calls[0]["end_date"] == "20261120"
+    last = read_only_json(tmp_path, PREFIX)["data"]["last"]
+    assert last == {"date": "2026-11-20", "close": 11.0, "change_pct": 10.0, "volume": 2000}
 
 
 def test_missing_code_chinese_diagnostic(tmp_path, capsys):

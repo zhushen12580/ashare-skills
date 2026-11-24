@@ -5,6 +5,7 @@ import subprocess
 import sys
 import types
 
+import pandas as pd
 import pytest
 from conftest import DEMO, ROOT, csv_rows, load_script, read_only_json
 
@@ -90,10 +91,68 @@ def test_live_rate_limit_exit_3(monkeypatch, tmp_path, capsys):
         raise Push2RateLimitError("东方财富 push2 行情服务器断开了连接")
 
     monkeypatch.setitem(sys.modules, "akshare", types.SimpleNamespace(stock_zh_a_spot_em=banned))
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)  # 备用源（conftest 中离线必败）的重试不真等
     assert mb.main(["--output-dir", str(tmp_path / "out")]) == 3
     err = capsys.readouterr().err
     assert "数据获取失败：a_spot（stock_zh_a_spot_em）被数据源限流" in err and "Traceback" not in err
+    assert "备用数据源也失败：a_spot_dc（stock_value_all_em）请求失败" in err
     assert not (tmp_path / "out").exists()
+
+
+DC_SPOT = ("交易日,代码,名称,最新价,涨跌幅,总市值,市盈率-TTM\n2026-11-20,600519,贵州茅台,1500,0.5,1884000000000,22.5\n"
+           "2026-11-20,000001,平安银行,10,-1,200000000000,5\n2026-11-20,000002,万科A,8,0,90000000000,-3\n")
+
+
+def test_backup_source_when_spot_fails(replay_copy, tmp_path, capsys):
+    # push2 快照（a_spot）拿不到时改用数据中心的日终估值（a_spot_dc）：日期取数据的交易日，成交额为 null，并写明口径
+    replay_copy(drop=["a_spot.csv"], files={"a_spot_dc.csv": DC_SPOT})
+    out = tmp_path / "out"
+    assert mb.main(["--output-dir", str(out)]) == 0
+    md = capsys.readouterr().out
+    doc = read_only_json(out, PREFIX)
+    d = doc["data"]
+    assert doc["as_of"] == "2026-11-20" and md.startswith("# A 股大盘宽度（2026-11-20）")
+    assert (d["total"], d["up"], d["down"], d["flat"], d["suspended"]) == (3, 1, 1, 1, 0)
+    assert d["turnover_yi"] is None and "成交额合计（亿元）：-" in md and "## 免责声明" in md
+    note = next(w for w in doc["warnings"] if w.startswith("主数据源获取失败"))
+    assert "a_spot.csv" in note and ac.SPOT_BACKUP_NOTE in note and ac.SPOT_BACKUP_NOTE in md
+
+
+def test_live_backup_after_rate_limit(monkeypatch, tmp_path, capsys):
+    # 实时模式：push2 限流后，数据中心的两次查询（找交易日、取一页）就能出报告
+    def banned(**kw):
+        raise ConnectionError("push2 断开")
+
+    def dc(params):
+        if params["pageSize"] == "1":
+            return {"pages": 1, "data": [{"TRADE_DATE": "2026-11-24 00:00:00"}]}
+        rows = [{"TRADE_DATE": "2026-11-24 00:00:00", "SECURITY_CODE": c, "SECURITY_NAME_ABBR": c, "CLOSE_PRICE": 10,
+                 "CHANGE_RATE": chg, "TOTAL_MARKET_CAP": 1e10, "PE_TTM": 10} for c, chg in (("600000", 1), ("000001", -2))]
+        return {"pages": 1, "data": rows}
+
+    monkeypatch.setitem(sys.modules, "akshare", types.SimpleNamespace(stock_zh_a_spot_em=banned,
+                                                                      stock_zh_index_spot_em=banned))
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ac, "_dc_get", dc)
+    assert mb.main(["--output-dir", str(tmp_path)]) == 0
+    doc = read_only_json(tmp_path, PREFIX)
+    assert doc["as_of"] == "2026-11-24" and (doc["data"]["up"], doc["data"]["down"]) == (1, 1)
+    assert doc["data"]["indices"] is None and "## 免责声明" in capsys.readouterr().out
+
+
+def test_unreadable_replay_file_exit_3(demo, monkeypatch, tmp_path, capsys):
+    # 回放文件被其他进程独占打开（Windows 上 open 报 PermissionError）：退出码 3，中文诊断写出文件名，不打印堆栈
+    real = pd.read_csv
+
+    def locked(path, **kw):
+        if str(path).endswith("a_spot.csv"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, **kw)
+
+    monkeypatch.setattr(pd, "read_csv", locked)
+    assert mb.main(["--output-dir", str(tmp_path / "out")]) == 3
+    err = capsys.readouterr().err
+    assert "数据获取失败：回放文件无法读取" in err and "a_spot.csv" in err and "Traceback" not in err
 
 
 def test_cli_exit_3_without_traceback(tmp_path):

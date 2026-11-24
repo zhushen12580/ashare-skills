@@ -74,11 +74,9 @@ def _main(argv: list[str] | None) -> int:
     p.add_argument("--output-dir", default="reports", help="报告目录，默认 reports")
     args = p.parse_args(argv)
 
-    spot = ac.fetch("a_spot")
-    if spot.empty:
-        raise ac.DataError("数据源返回空数据：a_spot")
+    spot, as_of, note = ac.spot_snapshot()
     b = breadth(spot)
-    warnings = []
+    warnings = [note] if note else []
     try:
         idx = indices(ac.fetch("index_spot"))
     except ac.DataError as e:
@@ -86,7 +84,7 @@ def _main(argv: list[str] | None) -> int:
         warnings.append(f"主要指数数据暂不可用：{e}")
     active = b["up"] + b["down"] + b["flat"]
     data = {**b, "indices": idx, "sentiment": sentiment(b["up"] / active * 100 if active else None)}  # 完整精度判断
-    ac.emit(SKILL, "A 股大盘宽度", _sections(data), data, as_of=ac.today_cn(), params=vars(args),
+    ac.emit(SKILL, "A 股大盘宽度", _sections(data), data, as_of=as_of, params=vars(args),
             output_dir=args.output_dir, warnings=warnings)
     return 0
 

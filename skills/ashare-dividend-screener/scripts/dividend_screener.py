@@ -8,6 +8,7 @@ import ashare_common as ac
 
 SKILL = "ashare-dividend-screener"
 NA = "数据暂不可用"
+PE_LABELS = {"市盈率-动态": "动态市盈率", "市盈率-TTM": "市盈率TTM"}  # 后者为备用数据源的口径
 PAYOUT_FLAG = "派息率>100%"
 
 
@@ -32,11 +33,11 @@ def _plan(period: str) -> dict[str, tuple[float, float]]:
     return out
 
 
-def screen(spot, plans: dict[str, dict], *, min_yield: float, min_mv: float) -> list[dict]:
+def screen(spot, plans: dict[str, dict], *, min_yield: float, min_mv: float, pe_col: str = "市盈率-动态") -> list[dict]:
     """plans 为 {报告期: _plan 结果}（失败的期不在其中）；返回按股息率降序、通过全部过滤条件的股票。"""
     annual = next((v for p, v in plans.items() if p.endswith("1231")), {})
     cols = [spot[ac.find_col(spot, "代码")].astype(str).str.zfill(6), spot[ac.find_col(spot, "名称")].fillna("")]
-    cols += [ac.to_num(spot[ac.find_col(spot, c)]) for c in ("最新价", "市盈率-动态", "总市值")]
+    cols += [ac.to_num(spot[ac.find_col(spot, c)]) for c in ("最新价", pe_col, "总市值")]
     items = []
     for code, name, price, pe, mv in zip(*cols):
         dps = sum(v[code][0] for v in plans.values() if code in v)
@@ -56,18 +57,18 @@ def screen(spot, plans: dict[str, dict], *, min_yield: float, min_mv: float) -> 
     return [i for _, i in sorted(items, key=lambda t: t[0], reverse=True)]
 
 
-def _sections(d: dict, args, available: bool) -> list[tuple[str, str]]:
+def _sections(d: dict, args, available: bool, pe_label: str) -> list[tuple[str, str]]:
     labels = "、".join(f"{p}（{'年报' if p.endswith('1231') else '中报'}）" for p in d["periods"])
     cond = "\n".join([
         f"- 报告期：{labels}，两期每股现金分红相加（方案进度含「停止」「否决」的不计入）",
         f"- 股息率下限：{ac.fmt_pct(args.min_yield)}；总市值下限：{ac.fmt_num(args.min_mv)} 亿元",
-        "- 排除：名称含 ST 或「退」、动态市盈率 ≤ 0 或缺失、最新价缺失、两期都没有现金分红",
+        f"- 排除：名称含 ST 或「退」、{pe_label} ≤ 0 或缺失、最新价缺失、两期都没有现金分红",
         "- 股息率 = 每股分红 / 最新价 × 100；派息率 = 年报期每股分红 / 年报期每股收益 × 100",
     ])
     if not available:
         return [("筛选条件", cond), ("筛选结果", NA)]
     table = ac.md_table(
-        ["代码", "名称", "最新价(元)", "每股分红(元)", "股息率", "动态市盈率", "总市值(亿元)", "派息率", "标记"],
+        ["代码", "名称", "最新价(元)", "每股分红(元)", "股息率", pe_label, "总市值(亿元)", "派息率", "标记"],
         [[i["code"], i["name"], ac.fmt_num(i["price"]), ac.fmt_num(i["dps"], 4), ac.fmt_pct(i["dividend_yield"]),
           ac.fmt_num(i["pe"]), ac.fmt_num(i["mv_yi"]), ac.fmt_pct(i["payout_ratio"]), "、".join(i["flags"]) or "-"]
          for i in d["items"]])
@@ -89,19 +90,18 @@ def _main(argv: list[str] | None) -> int:
             raise ac.UsageError(f"{flag} 必须是有限的数字：{v}")
 
     periods = report_periods(args.date or ac.today_cn())
-    spot = ac.fetch("a_spot")
-    if spot.empty:
-        raise ac.DataError("数据源返回空数据：a_spot")
-    plans, warnings = {}, []
+    spot, as_of, note = ac.spot_snapshot()
+    pe_col = "市盈率-动态" if note is None else "市盈率-TTM"
+    plans, warnings = {}, [note] if note else []
     for period in periods:
         try:
             plans[period] = _plan(period)
         except ac.DataError as e:
             warnings.append(f"报告期 {period} 分红{NA}：{e}")
-    items = screen(spot, plans, min_yield=args.min_yield, min_mv=args.min_mv) if plans else []
+    items = screen(spot, plans, min_yield=args.min_yield, min_mv=args.min_mv, pe_col=pe_col) if plans else []
     data = {"periods": periods, "count": len(items), "items": items[:args.top]}
-    ac.emit(SKILL, "高股息筛选", _sections(data, args, bool(plans)), data, as_of=ac.today_cn(), params=vars(args),
-            output_dir=args.output_dir, warnings=warnings)
+    ac.emit(SKILL, "高股息筛选", _sections(data, args, bool(plans), PE_LABELS[pe_col]), data, as_of=as_of,
+            params=vars(args), output_dir=args.output_dir, warnings=warnings)
     return 0
 
 

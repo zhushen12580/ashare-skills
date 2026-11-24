@@ -18,6 +18,7 @@ MARKETS = {
 }
 COLUMNS = {"close": "收盘", "high": "最高", "low": "最低", "volume": "成交量", "change_pct": "涨跌幅"}
 MACD_KEYS = ("dif", "dea", "hist", "cross", "cross_days_ago")
+TX_NOTE = "已改用腾讯证券的日线（前复权）：涨跌幅按相邻两个交易日的收盘价计算，成交量由股换算为手"
 
 
 def macd(close):
@@ -82,6 +83,27 @@ def _load(code: str, name: str, day):
                   end_date=f"{day:%Y%m%d}", adjust="qfq")
     bars = pd.DataFrame({"date": ac.to_date(df[ac.find_col(df, "日期")]),
                          **{k: ac.to_num(df[ac.find_col(df, c)]) for k, c in COLUMNS.items()}})
+    return _window(bars, code, start, day)
+
+
+def _load_tx(code: str, day):
+    """A 股备用源：腾讯日线没有涨跌幅列，按相邻两根 K 线的收盘价计算；成交量单位是股，换算成手。"""
+    import pandas as pd
+
+    start = day - timedelta(days=LOOKBACK_DAYS)
+    prefix = "bj" if code.startswith(("4", "8", "92")) else "sh" if code.startswith(("5", "6", "9")) else "sz"
+    df = ac.fetch("a_hist_tx", key=code, symbol=prefix + code, start_date=f"{start:%Y%m%d}",
+                  end_date=f"{day:%Y%m%d}", adjust="qfq")
+    bars = pd.DataFrame({"date": ac.to_date(df[ac.find_col(df, "date")]),
+                         **{k: ac.to_num(df[ac.find_col(df, k)]) for k in ("close", "high", "low")},
+                         "volume": ac.to_num(df[ac.find_col(df, "volume")]) / 100})
+    bars = _window(bars, code, start, day)
+    return bars.assign(change_pct=bars["close"] / bars["close"].shift() * 100 - 100)
+
+
+def _window(bars, code: str, start, day):
+    import pandas as pd
+
     keep = pd.Series([d == d and start <= d <= day for d in bars["date"]], index=bars.index, dtype=bool)  # NaT != NaT
     bars = bars[keep].dropna(subset=["close"]).sort_values("date", kind="stable").reset_index(drop=True)
     if bars.empty:
@@ -184,8 +206,11 @@ def _main(argv: list[str] | None) -> int:
 
     code, market = ac.norm_code(args.code)
     day = args.date or ac.today_cn()
-    bars = _load(code, MARKETS[market]["name"], day)
-    warnings: list[str] = []
+    if market == "A":
+        bars, note = ac.with_backup(lambda: _load(code, "a_hist", day), lambda: _load_tx(code, day), TX_NOTE)
+    else:
+        bars, note = _load(code, "hk_hist", day), None
+    warnings: list[str] = [note] if note else []
     data = _analyze(code, market, bars, warnings)
     ac.emit(SKILL, f"{code} 技术面分析（{MARKETS[market]['label']}）", _sections(data, bars), data,
             as_of=data["last"]["date"], params=vars(args), output_dir=args.output_dir, key=code, warnings=warnings)

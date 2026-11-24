@@ -9,6 +9,11 @@ SKILL = "ashare-sector-rotation"
 QUADRANTS = ("持续强势", "轮动转强", "轮动转弱", "持续弱势")
 TYPES = {"industry": ("行业", "行业资金流"), "concept": ("概念", "概念资金流")}
 PERIODS = [("today", "今日"), ("5d", "5日"), ("10d", "10日")]
+# 备用源（同花顺）：周期 → (symbol, 涨跌幅列)；「阶段涨跌幅」是带 % 的文本
+THS_PERIODS = {"today": ("即时", "行业-涨跌幅"), "5d": ("5日排行", "阶段涨跌幅"), "10d": ("10日排行", "阶段涨跌幅")}
+THS_NOTE = ("已改用同花顺的板块资金流：板块分类与东方财富不同；资金一栏为同花顺的资金净额"
+            "（流入资金 − 流出资金，不区分主力与散户）")
+INFLOW_HEADERS = {False: "今日主力净流入（亿元）", True: "今日资金净额（亿元）"}  # 键：是否用了备用源
 
 
 def assign_quadrants(r5: dict[str, float], r10: dict[str, float]) -> dict[str, list[dict]]:
@@ -32,6 +37,31 @@ def _table(df):
                          "main_inflow_yi": ac.to_num(df[ac.find_col(df, "主力净流入-净额")]) / 1e8})
 
 
+def _em_tables(kind: str, sector_type: str) -> dict:
+    tables = {}
+    for slug, period in PERIODS:
+        df = ac.fetch("sector_flow_rank", key=f"{kind}-{slug}", indicator=period, sector_type=sector_type)
+        if df.empty:
+            raise ac.DataError(f"数据源返回空数据：sector_flow_rank（{sector_type}，{period}）")
+        tables[slug] = _table(df)
+    return tables
+
+
+def _ths_tables(kind: str) -> dict:
+    """3 个周期都取自同花顺：两个数据源的板块名称不同，不能混用。净额本来就是亿元。"""
+    import pandas as pd
+
+    tables = {}
+    for slug, (symbol, chg) in THS_PERIODS.items():
+        df = ac.fetch(f"ths_{kind}_flow", key=slug, symbol=symbol)
+        if df.empty:
+            raise ac.DataError(f"数据源返回空数据：ths_{kind}_flow（{symbol}）")
+        tables[slug] = pd.DataFrame({"name": df[ac.find_col(df, "行业")],
+                                     "change_pct": ac.to_num(df[ac.find_col(df, chg)].str.rstrip("%")),
+                                     "main_inflow_yi": ac.to_num(df[ac.find_col(df, "净额")])})
+    return tables
+
+
 def _rank(t, by: str, n: int, ascending: bool = False) -> list[dict]:
     top = t.dropna(subset=[by]).sort_values(by, ascending=ascending, kind="stable").head(n)
     return [{k: round(v, 2) if isinstance(v, float) else v for k, v in r.items()} for r in top.to_dict("records")]
@@ -42,9 +72,9 @@ def _changes(t) -> dict[str, float]:
     return dict(zip(t["name"], t["change_pct"]))
 
 
-def _sections(d: dict, n: int) -> list[tuple[str, str]]:
+def _sections(d: dict, n: int, inflow_header: str) -> list[tuple[str, str]]:
     def rows(items) -> str:
-        return ac.md_table(["排名", "板块", "今日涨跌幅", "今日主力净流入（亿元）"],
+        return ac.md_table(["排名", "板块", "今日涨跌幅", inflow_header],
                            [[k, i["name"], ac.fmt_pct(i["change_pct"]), ac.fmt_num(i["main_inflow_yi"])]
                             for k, i in enumerate(items, 1)])
 
@@ -70,19 +100,14 @@ def _main(argv: list[str] | None) -> int:
         raise ac.UsageError("--top 必须为正整数")
 
     label, sector_type = TYPES[args.type]
-    tables = {}
-    for slug, period in PERIODS:
-        df = ac.fetch("sector_flow_rank", key=f"{args.type}-{slug}", indicator=period, sector_type=sector_type)
-        if df.empty:
-            raise ac.DataError(f"数据源返回空数据：sector_flow_rank（{sector_type}，{period}）")
-        tables[slug] = _table(df)
+    tables, note = ac.with_backup(lambda: _em_tables(args.type, sector_type), lambda: _ths_tables(args.type), THS_NOTE)
     today, n = tables["today"], args.top
     data = {"type": args.type, "today_top": _rank(today, "change_pct", n),
             "today_bottom": _rank(today, "change_pct", n, ascending=True),
             "inflow_top": _rank(today, "main_inflow_yi", n),
             "quadrants": assign_quadrants(_changes(tables["5d"]), _changes(tables["10d"]))}
-    ac.emit(SKILL, f"{label}板块轮动", _sections(data, n), data, as_of=ac.today_cn(), params=vars(args),
-            output_dir=args.output_dir, key=args.type)
+    ac.emit(SKILL, f"{label}板块轮动", _sections(data, n, INFLOW_HEADERS[note is not None]), data, as_of=ac.today_cn(),
+            params=vars(args), output_dir=args.output_dir, key=args.type, warnings=[note] if note else [])
     return 0
 
 
