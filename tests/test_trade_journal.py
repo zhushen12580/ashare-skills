@@ -312,6 +312,19 @@ def test_truncated_row_rejected(tmp_path, capsys):
     assert _add(j, *STORY[0]) == 2 and j.read_text(encoding="utf-8").endswith(body)
 
 
+@pytest.mark.parametrize("body, line", [
+    ("\n2026-11-20,000001,buy,10,100\n", 3),  # 空行跳过，但物理行号要算上
+    ("\n\r\n\n2026-11-20,000001,buy,10,100\n", 5),
+    ('2026-11-02,000001,buy,10,100,0,"多行\n备注"\n\n2026-11-20,000001,buy,10,100\n', 5),
+    ('\n2026-11-20,000001,buy,10,100,0,"多行\n备注",x\n', 3),  # 跨行记录报它的起始行
+])
+def test_bad_row_line_number_after_blank_rows(tmp_path, capsys, body, line):
+    j = tmp_path / "blank.csv"
+    j.write_bytes(("date,code,side,price,qty,fee,note\n" + body).encode("utf-8"))
+    assert tj.main(["report", "--journal", str(j), "--output-dir", str(tmp_path / "out")]) == 2
+    assert f"交易日志 {j} 第 {line} 行无效" in capsys.readouterr().err
+
+
 def test_explicitly_empty_optional_fields_ok(tmp_path):
     j = tmp_path / "j.csv"
     j.write_text("date,code,side,price,qty,fee,note\n2026-11-02,000001,buy,10,100,,\n", encoding="utf-8")

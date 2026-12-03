@@ -1,3 +1,4 @@
+import json
 import re
 import sys
 import types
@@ -60,6 +61,7 @@ def test_replay_industry(demo, tmp_path, capsys):
                                  "main_inflow_yi": None}
     best = max(today, key=lambda r: float(r["今日主力净流入-净额"]) if r["今日主力净流入-净额"] != "-" else -1e20)
     assert d["inflow_top"][0]["main_inflow_yi"] == round(float(best["今日主力净流入-净额"]) / 1e8, 2)
+    assert d["net_flow_top"] is None  # 东方财富只有主力净流入，没有全部资金净额
 
 
 def test_concept_title(demo, tmp_path, capsys):
@@ -115,12 +117,17 @@ def test_backup_source_ths(replay_copy, tmp_path, capsys):
     md = capsys.readouterr().out
     doc = read_only_json(tmp_path, PREFIX)
     d = doc["data"]
-    assert re.findall(r"^## (.+)$", md, re.M) == ["今日涨幅前 10", "今日跌幅前 10", "主力净流入前 10", "轮动象限",
-                                                  "免责声明"]
+    assert re.findall(r"^## (.+)$", md, re.M) == ["今日涨幅前 10", "今日跌幅前 10", "主力净流入前 10", "资金净额前 10",
+                                                  "轮动象限", "免责声明"]
+    # 同花顺的「净额」是全部资金的净额，不能当成主力净流入：主力一节标为不可用，资金净额单列
+    inflow_md = md.split("## 主力净流入前 10")[1].split("\n## ")[0]
+    assert "数据暂不可用" in inflow_md and "|" not in inflow_md
     assert "今日资金净额（亿元）" in md and "今日主力净流入（亿元）" not in md
-    assert d["today_top"] == [{"name": "元件", "change_pct": 2.23, "main_inflow_yi": 2.65},
-                              {"name": "保险", "change_pct": -1.5, "main_inflow_yi": 13.69}]
-    assert [i["name"] for i in d["inflow_top"]] == ["保险", "元件"]
+    assert d["today_top"] == [{"name": "元件", "change_pct": 2.23, "net_flow_yi": 2.65},
+                              {"name": "保险", "change_pct": -1.5, "net_flow_yi": 13.69}]
+    assert d["inflow_top"] is None
+    assert [i["name"] for i in d["net_flow_top"]] == ["保险", "元件"]
+    assert "main_inflow_yi" not in json.dumps(d)
     assert d["quadrants"] == {"持续强势": [{"name": "元件", "r5": 2.3, "prior": 2.7}], "轮动转强": [], "轮动转弱": [],
                               "持续弱势": [{"name": "保险", "r5": 0.36, "prior": -1.36}]}
     note = next(w for w in doc["warnings"] if w.startswith("主数据源获取失败"))
@@ -144,5 +151,6 @@ def test_live_ths_symbols(monkeypatch, tmp_path):
     assert sr.main(["--type", "concept", "--output-dir", str(tmp_path)]) == 0
     assert calls == ["即时", "5日排行", "10日排行"]
     d = read_only_json(tmp_path, "ashare-sector-rotation_concept_")["data"]
-    assert d["today_top"] == [{"name": "概念甲", "change_pct": 1.5, "main_inflow_yi": 1.25}]
+    assert d["today_top"] == [{"name": "概念甲", "change_pct": 1.5, "net_flow_yi": 1.25}]
+    assert d["inflow_top"] is None and d["net_flow_top"] == d["today_top"]
     assert d["quadrants"]["持续强势"] == [{"name": "概念甲", "r5": 2.0, "prior": 1.0}]

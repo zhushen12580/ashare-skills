@@ -77,7 +77,8 @@ def test_both_periods_missing(replay_copy, tmp_path, capsys):
     assert ds.main(["--date", "20261120", "--output-dir", str(out)]) == 0
     md = capsys.readouterr().out
     doc = read_only_json(out, PREFIX)
-    assert doc["data"]["items"] == [] and doc["data"]["count"] == 0
+    # 两期分红都拿不到时没法筛选：JSON 用 null 表示「结果不可用」，不能写成「筛完了，0 只符合」
+    assert doc["data"]["items"] is None and doc["data"]["count"] is None
     assert len([w for w in doc["warnings"] if "分红数据暂不可用" in w]) == 2
     assert "数据暂不可用" in md.split("## 筛选结果")[1]
 

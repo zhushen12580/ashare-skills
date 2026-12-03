@@ -98,8 +98,11 @@ def _main(argv: list[str] | None) -> int:
             plans[period] = _plan(period)
         except ac.DataError as e:
             warnings.append(f"报告期 {period} 分红{NA}：{e}")
-    items = screen(spot, plans, min_yield=args.min_yield, min_mv=args.min_mv, pe_col=pe_col) if plans else []
-    data = {"periods": periods, "count": len(items), "items": items[:args.top]}
+    if plans:
+        items = screen(spot, plans, min_yield=args.min_yield, min_mv=args.min_mv, pe_col=pe_col)
+        data = {"periods": periods, "count": len(items), "items": items[:args.top]}
+    else:  # 没有任何一期分红就没有筛选结果，null 与「筛完了 0 只」区分开
+        data = {"periods": periods, "count": None, "items": None}
     ac.emit(SKILL, "高股息筛选", _sections(data, args, bool(plans), PE_LABELS[pe_col]), data, as_of=as_of,
             params=vars(args), output_dir=args.output_dir, warnings=warnings)
     return 0

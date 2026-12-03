@@ -76,12 +76,14 @@ def _main(argv: list[str] | None) -> int:
 
     spot, as_of, note = ac.spot_snapshot()
     b = breadth(spot)
-    warnings = [note] if note else []
-    try:
-        idx = indices(ac.fetch("index_spot"))
-    except ac.DataError as e:
-        idx = None
-        warnings.append(f"主要指数数据暂不可用：{e}")
+    warnings, idx = [note] if note else [], None
+    if as_of != ac.today_cn():  # 备用源是某个交易日的日终数据，指数却只有当前快照，可能已是之后的交易日
+        warnings.append(f"主要指数只有实时快照，无法确认与宽度数据（{as_of} 交易日）是同一交易日，本次不展示")
+    else:
+        try:
+            idx = indices(ac.fetch("index_spot"))
+        except ac.DataError as e:
+            warnings.append(f"主要指数数据暂不可用：{e}")
     active = b["up"] + b["down"] + b["flat"]
     data = {**b, "indices": idx, "sentiment": sentiment(b["up"] / active * 100 if active else None)}  # 完整精度判断
     ac.emit(SKILL, "A 股大盘宽度", _sections(data), data, as_of=as_of, params=vars(args),

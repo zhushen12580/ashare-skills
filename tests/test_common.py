@@ -442,6 +442,21 @@ def test_fetch_live_datacenter_valuation(monkeypatch):
     assert all(c["filter"] == "(TRADE_DATE='2026-11-24')" for c in calls[1:])
 
 
+@pytest.mark.parametrize("page2", [None, {"pages": 2, "data": []}, {"pages": 2, "data": None}])
+def test_fetch_live_datacenter_partial_pages_fail(monkeypatch, page2):
+    # 声明了 2 页、第 2 页却没有数据：不能把第 1 页的部分股票当成全市场返回
+    def fake_get(params):
+        if params["pageSize"] == "1":
+            return {"pages": 9, "data": _dc_rows("2026-11-20", ["000001"])}
+        return {"pages": 2, "data": _dc_rows("2026-11-20", ["000001"])} if params["pageNumber"] == "1" else page2
+
+    monkeypatch.setattr(ac, "_dc_get", fake_get)
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    _fake_ak(monkeypatch)
+    with pytest.raises(ac.DataError, match=r"a_spot_dc.*分页不完整.*共 2 页.*第 2 页没有返回数据"):
+        ac.fetch("a_spot_dc")
+
+
 def test_fetch_live_datacenter_no_data_is_empty(monkeypatch):
     monkeypatch.setattr(ac, "_dc_get", lambda params: None)  # 东方财富没有数据时 result 为 null
     _fake_ak(monkeypatch)

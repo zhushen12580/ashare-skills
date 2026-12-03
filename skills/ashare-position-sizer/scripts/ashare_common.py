@@ -250,8 +250,8 @@ def stock_value_all_em():
     while page <= pages:
         res = _dc_get({**base, "filter": f"(TRADE_DATE='{day}')", "sortColumns": "SECURITY_CODE", "sortTypes": "1",
                        "pageSize": "5000", "pageNumber": str(page)})
-        if not res:
-            break
+        if not res or not res.get("data"):  # 缺一页就不是全市场，宁可报错（fetch 会重试）也不返回部分数据
+            raise DataError(f"东方财富数据中心分页不完整：共 {pages} 页，第 {page} 页没有返回数据")
         rows += res["data"]
         pages, page = res["pages"], page + 1
     df = pd.DataFrame(rows, columns=list(DC_VALUE_COLUMNS)).rename(columns=DC_VALUE_COLUMNS)

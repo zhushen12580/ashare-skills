@@ -37,6 +37,36 @@ def test_rsi_all_up_is_100():
     assert pd.isna(ta.rsi_wilder(pd.Series([5.0] * 20)).iloc[-1])
 
 
+def test_wilder_seeds_with_first_full_average():
+    # 第一个值取前 14 个有效值的简单平均（不是拿第一个观测值当初值），之后 avg = (13 × avg + x) / 14；缺失值沿用上一个平均
+    s = pd.Series([float("nan"), *range(1, 16), float("nan")], index=range(10, 27))
+    w = ta.wilder(s)
+    assert list(w.index) == list(s.index) and w.iloc[:14].isna().all()
+    assert w.iloc[14] == 7.5 and w.iloc[15] == pytest.approx((13 * 7.5 + 15) / 14) and w.iloc[16] == w.iloc[15]
+    assert ta.rsi_wilder(pd.Series(range(1, 15), dtype=float)).isna().all()  # 14 个收盘价只有 13 个涨跌，不足 14 个
+
+
+def test_rsi_atr_seed_cli(replay_copy, tmp_path, capsys):
+    # 15 个交易日：前 14 个涨跌是一涨一跌、幅度相同，Wilder RSI 为 50；ATR 首值 = 前 14 个 TR 的平均 17/14，再递推一次
+    bars = [(100, 101, 99), (101, 102, 99)] + [(100, 101, 100)] * 13
+    rows = [f"2026-11-{i:02d},{c},{h},{lo},100,0" for i, (c, h, lo) in enumerate(bars, 1)]
+    replay_copy(files={"a_hist__600519.csv": "日期,收盘,最高,最低,成交量,涨跌幅\n" + "\n".join(rows) + "\n"})
+    assert _run("600519", "20261115", tmp_path) == 0
+    d = read_only_json(tmp_path, PREFIX)["data"]
+    assert (d["rsi14"], d["rsi_state"]) == (50.0, "中性")
+    assert d["atr14"] == round((13 * 17 / 14 + 1) / 14, 2) == 1.2 and d["stop_ref"] == 97.6
+
+
+def test_rsi_atr_too_short_is_null(replay_copy, tmp_path, capsys):
+    rows = [f"2026-11-{i:02d},{100 + i},{101 + i},{99 + i},100,1" for i in range(1, 14)]
+    replay_copy(files={"a_hist__600519.csv": "日期,收盘,最高,最低,成交量,涨跌幅\n" + "\n".join(rows) + "\n"})
+    assert _run("600519", "20261120", tmp_path) == 0
+    doc = read_only_json(tmp_path, PREFIX)
+    d = doc["data"]
+    assert d["rsi14"] is None and d["rsi_state"] is None and d["atr14"] is None and d["stop_ref"] is None
+    assert any("RSI14" in w and "ATR14" in w for w in doc["warnings"])
+
+
 def test_atr_constant_range():
     n = 30
     close, high, low = (pd.Series([v] * n) for v in (10.0, 11.0, 9.0))

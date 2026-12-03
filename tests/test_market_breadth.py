@@ -116,6 +116,19 @@ def test_backup_source_when_spot_fails(replay_copy, tmp_path, capsys):
     assert d["turnover_yi"] is None and "成交额合计（亿元）：-" in md and "## 免责声明" in md
     note = next(w for w in doc["warnings"] if w.startswith("主数据源获取失败"))
     assert "a_spot.csv" in note and ac.SPOT_BACKUP_NOTE in note and ac.SPOT_BACKUP_NOTE in md
+    # 指数只有实时快照（不带日期），可能已是之后的交易日，不能和 2026-11-20 的宽度数据放在同一个报告日期下
+    assert d["indices"] is None and "## 主要指数\n\n数据暂不可用" in md
+    assert any("无法确认" in w and "2026-11-20" in w for w in doc["warnings"])
+
+
+def test_backup_source_same_day_keeps_indices(replay_copy, tmp_path):
+    # 数据中心已发布今天的日终数据，说明今天已收盘，此时的指数快照就是今天这个交易日
+    today = f"{ac.today_cn():%Y-%m-%d}"
+    replay_copy(drop=["a_spot.csv"], files={"a_spot_dc.csv": DC_SPOT.replace("2026-11-20", today)})
+    assert mb.main(["--output-dir", str(tmp_path)]) == 0
+    doc = read_only_json(tmp_path, PREFIX)
+    assert doc["as_of"] == today and [i["code"] for i in doc["data"]["indices"]] == mb.INDEX_CODES
+    assert not any("无法确认" in w for w in doc["warnings"])
 
 
 def test_live_backup_after_rate_limit(monkeypatch, tmp_path, capsys):

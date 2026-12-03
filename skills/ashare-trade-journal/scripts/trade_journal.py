@@ -72,13 +72,17 @@ def load(path: Path) -> list[dict]:
     rows, line = [], 1  # line：当前记录的起始行号
     try:
         with open(path, encoding="utf-8-sig", newline="") as f:
-            reader = csv.DictReader(f, strict=True)  # strict：引号不成对时报错，而不是把后面的行吞进备注
-            _check(reader.fieldnames == COLUMNS, f"交易日志表头应为 {','.join(COLUMNS)}：{path}")
+            reader = csv.reader(f, strict=True)  # strict：引号不成对时报错，而不是把后面的行吞进备注
+            _check(next(reader, None) == COLUMNS, f"交易日志表头应为 {','.join(COLUMNS)}：{path}")
             line = reader.line_num + 1
-            for r in reader:
+            for fields in reader:
+                if not fields:  # 空行跳过（与 DictReader 一致），但它占的行号要算上
+                    line = reader.line_num + 1
+                    continue
                 try:
-                    _check(None not in r, f"多于 {len(COLUMNS)} 列（备注含逗号时需加引号）")
-                    _check(None not in r.values(), f"少于 {len(COLUMNS)} 列（fee、note 可以留空，但逗号不能省）")
+                    _check(len(fields) <= len(COLUMNS), f"多于 {len(COLUMNS)} 列（备注含逗号时需加引号）")
+                    _check(len(fields) >= len(COLUMNS), f"少于 {len(COLUMNS)} 列（fee、note 可以留空，但逗号不能省）")
+                    r = dict(zip(COLUMNS, fields))
                     rows.append(_validate({
                         "date": ac.parse_date(r["date"]), "code": r["code"], "side": r["side"],
                         "price": ac.parse_decimal(r["price"]), "qty": int(r["qty"]),

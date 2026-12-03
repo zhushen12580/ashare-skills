@@ -13,7 +13,9 @@ PERIODS = [("today", "今日"), ("5d", "5日"), ("10d", "10日")]
 THS_PERIODS = {"today": ("即时", "行业-涨跌幅"), "5d": ("5日排行", "阶段涨跌幅"), "10d": ("10日排行", "阶段涨跌幅")}
 THS_NOTE = ("已改用同花顺的板块资金流：板块分类与东方财富不同；资金一栏为同花顺的资金净额"
             "（流入资金 − 流出资金，不区分主力与散户）")
-INFLOW_HEADERS = {False: "今日主力净流入（亿元）", True: "今日资金净额（亿元）"}  # 键：是否用了备用源
+# 资金列（JSON 字段, 表头），键：是否用了备用源。同花顺的净额不区分主力，不能写进主力净流入字段
+FLOWS = {False: ("main_inflow_yi", "今日主力净流入（亿元）"), True: ("net_flow_yi", "今日资金净额（亿元）")}
+NO_MAIN_FLOW = "数据暂不可用：备用数据源（同花顺）只提供全部资金的净额，不区分主力资金，见「资金净额前 {n}」。"
 
 
 def assign_quadrants(r5: dict[str, float], r10: dict[str, float]) -> dict[str, list[dict]]:
@@ -58,7 +60,7 @@ def _ths_tables(kind: str) -> dict:
             raise ac.DataError(f"数据源返回空数据：ths_{kind}_flow（{symbol}）")
         tables[slug] = pd.DataFrame({"name": df[ac.find_col(df, "行业")],
                                      "change_pct": ac.to_num(df[ac.find_col(df, chg)].str.rstrip("%")),
-                                     "main_inflow_yi": ac.to_num(df[ac.find_col(df, "净额")])})
+                                     "net_flow_yi": ac.to_num(df[ac.find_col(df, "净额")])})
     return tables
 
 
@@ -72,10 +74,12 @@ def _changes(t) -> dict[str, float]:
     return dict(zip(t["name"], t["change_pct"]))
 
 
-def _sections(d: dict, n: int, inflow_header: str) -> list[tuple[str, str]]:
+def _sections(d: dict, n: int, backup: bool) -> list[tuple[str, str]]:
+    flow, header = FLOWS[backup]
+
     def rows(items) -> str:
-        return ac.md_table(["排名", "板块", "今日涨跌幅", inflow_header],
-                           [[k, i["name"], ac.fmt_pct(i["change_pct"]), ac.fmt_num(i["main_inflow_yi"])]
+        return ac.md_table(["排名", "板块", "今日涨跌幅", header],
+                           [[k, i["name"], ac.fmt_pct(i["change_pct"]), ac.fmt_num(i[flow])]
                             for k, i in enumerate(items, 1)])
 
     q = d["quadrants"]
@@ -86,8 +90,10 @@ def _sections(d: dict, n: int, inflow_header: str) -> list[tuple[str, str]]:
         table = ac.md_table(["板块", "5日涨跌幅", "前5日涨跌幅（近似）"],
                             [[i["name"], ac.fmt_pct(i["r5"]), ac.fmt_pct(i["prior"])] for i in items[:n]])
         parts.append(f"### {name}（{len(items)} 个）\n\n{table}")
+    inflow = [(f"主力净流入前 {n}", rows(d["inflow_top"]))] if not backup else \
+        [(f"主力净流入前 {n}", NO_MAIN_FLOW.format(n=n)), (f"资金净额前 {n}", rows(d["net_flow_top"]))]
     return [(f"今日涨幅前 {n}", rows(d["today_top"])), (f"今日跌幅前 {n}", rows(d["today_bottom"])),
-            (f"主力净流入前 {n}", rows(d["inflow_top"])), ("轮动象限", "\n\n".join(parts))]
+            *inflow, ("轮动象限", "\n\n".join(parts))]
 
 
 def _main(argv: list[str] | None) -> int:
@@ -101,12 +107,13 @@ def _main(argv: list[str] | None) -> int:
 
     label, sector_type = TYPES[args.type]
     tables, note = ac.with_backup(lambda: _em_tables(args.type, sector_type), lambda: _ths_tables(args.type), THS_NOTE)
-    today, n = tables["today"], args.top
+    today, n, backup = tables["today"], args.top, note is not None
+    flow_top = _rank(today, FLOWS[backup][0], n)
     data = {"type": args.type, "today_top": _rank(today, "change_pct", n),
             "today_bottom": _rank(today, "change_pct", n, ascending=True),
-            "inflow_top": _rank(today, "main_inflow_yi", n),
+            "inflow_top": None if backup else flow_top, "net_flow_top": flow_top if backup else None,
             "quadrants": assign_quadrants(_changes(tables["5d"]), _changes(tables["10d"]))}
-    ac.emit(SKILL, f"{label}板块轮动", _sections(data, n, INFLOW_HEADERS[note is not None]), data, as_of=ac.today_cn(),
+    ac.emit(SKILL, f"{label}板块轮动", _sections(data, n, backup), data, as_of=ac.today_cn(),
             params=vars(args), output_dir=args.output_dir, key=args.type, warnings=[note] if note else [])
     return 0
 

@@ -1,5 +1,6 @@
 """个股技术面（A 股与港股）：均线、MACD、RSI、布林带、ATR 与 52 周高低点，基于日线前复权数据。"""
 
+import math
 import sys
 from datetime import timedelta
 
@@ -27,11 +28,26 @@ def macd(close):
     return dif, dea, 2 * (dif - dea)
 
 
+def wilder(s, n: int = 14):
+    """Wilder 平滑：首值取前 n 个有效值的简单平均，之后 avg = (avg × (n − 1) + x) / n；
+    不足 n 个有效值时为 NaN，首值之后的缺失值沿用上一个平均。"""
+    import pandas as pd
+
+    out, seed, avg = [], [], None
+    for x in s.tolist():
+        if x == x:
+            if avg is not None:
+                avg = (avg * (n - 1) + x) / n
+            elif len(seed := seed + [x]) == n:
+                avg = sum(seed) / n
+        out.append(math.nan if avg is None else avg)
+    return pd.Series(out, index=s.index, dtype=float)
+
+
 def rsi_wilder(close, n: int = 14):
     """平均跌幅为 0 时 rs 为 inf，RSI 为 100；涨跌都为 0 时 0/0 为 NaN。"""
     delta = close.diff()
-    gain = delta.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
-    loss = (-delta).clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
+    gain, loss = wilder(delta.clip(lower=0), n), wilder((-delta).clip(lower=0), n)
     return 100 - 100 / (1 + gain / loss)
 
 
@@ -40,7 +56,7 @@ def atr_wilder(high, low, close, n: int = 14):
 
     prev = close.shift()
     tr = pd.concat([high - low, (high - prev).abs(), (low - prev).abs()], axis=1).max(axis=1, skipna=True)
-    return tr.ewm(alpha=1 / n, adjust=False).mean()
+    return wilder(tr, n)  # 第一根 K 线没有前收盘，TR = 最高 − 最低
 
 
 def bollinger(close, n: int = 20, k: float = 2):
@@ -126,6 +142,8 @@ def _analyze(code: str, market: str, bars, warnings: list[str]) -> dict:
     else:
         macd_d = dict.fromkeys(MACD_KEYS)
         warnings.append(f"历史数据仅 {n} 行（不足 {MIN_ROWS} 行），MA60、均线排列与 MACD 输出为 null")
+    if n <= 14:
+        warnings.append(f"历史数据仅 {n} 行：RSI14 需要至少 15 行、ATR14 需要至少 14 行，不足时输出为 null")
     rsi_full = rsi_wilder(close).iloc[-1]
     rsi = _r(rsi_full, 2)
     upper, mid, lower = (_r(s.iloc[-1], nd) for s in bollinger(close))
