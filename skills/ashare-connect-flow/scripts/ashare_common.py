@@ -246,14 +246,24 @@ def stock_value_all_em():
     if not head or not head.get("data"):
         return pd.DataFrame()
     day = str(head["data"][0]["TRADE_DATE"])[:10]
-    rows, page, pages = [], 1, 1
+    # 缺页、空记录、重复页都意味着不是全市场，宁可报错（fetch 会重试）也不返回部分数据
+    rows, seen, page, pages = [], set(), 1, 1
     while page <= pages:
         res = _dc_get({**base, "filter": f"(TRADE_DATE='{day}')", "sortColumns": "SECURITY_CODE", "sortTypes": "1",
                        "pageSize": "5000", "pageNumber": str(page)})
-        if not res or not res.get("data"):  # 缺一页就不是全市场，宁可报错（fetch 会重试）也不返回部分数据
+        if not res or not res.get("data"):
             raise DataError(f"东方财富数据中心分页不完整：共 {pages} 页，第 {page} 页没有返回数据")
+        for row in res["data"]:
+            code = str(row.get("SECURITY_CODE") or "")
+            if not re.fullmatch(r"\d{6}", code) or str(row.get("TRADE_DATE"))[:10] != day:
+                raise DataError(f"东方财富数据中心第 {page} 页有无效记录（代码或交易日不符）：{str(row)[:200]}")
+            if code in seen:
+                raise DataError(f"东方财富数据中心第 {page} 页重复返回了股票 {code}，分页不可靠")
+            seen.add(code)
         rows += res["data"]
         pages, page = res["pages"], page + 1
+    if res.get("count") not in (None, len(rows)):
+        raise DataError(f"东方财富数据中心分页不完整：共 {res['count']} 条记录，只拿到 {len(rows)} 条")
     df = pd.DataFrame(rows, columns=list(DC_VALUE_COLUMNS)).rename(columns=DC_VALUE_COLUMNS)
     df["交易日"] = df["交易日"].astype(str).str[:10]
     return df

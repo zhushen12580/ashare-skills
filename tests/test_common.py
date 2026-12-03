@@ -457,6 +457,43 @@ def test_fetch_live_datacenter_partial_pages_fail(monkeypatch, page2):
         ac.fetch("a_spot_dc")
 
 
+@pytest.mark.parametrize("page2, err", [
+    ({"pages": 2, "data": [{}]}, r"第 2 页有无效记录"),  # 空记录：没有代码
+    ({"pages": 2, "data": _dc_rows("2026-11-19", ["000002"])}, r"第 2 页有无效记录"),  # 交易日对不上
+    ({"pages": 2, "data": _dc_rows("2026-11-20", ["000001"])}, r"第 2 页重复返回了股票 000001"),  # 重复第 1 页
+    ({"pages": 2, "count": 3, "data": _dc_rows("2026-11-20", ["000002"])}, r"共 3 条记录，只拿到 2 条"),
+])
+def test_fetch_live_datacenter_invalid_pages_fail(monkeypatch, page2, err):
+    # 每页都有数据，但有效且不重复的股票不足：同样不能当成全市场
+    def fake_get(params):
+        if params["pageSize"] == "1":
+            return {"pages": 9, "data": _dc_rows("2026-11-20", ["000001"])}
+        return {"pages": 2, "data": _dc_rows("2026-11-20", ["000001"])} if params["pageNumber"] == "1" else page2
+
+    monkeypatch.setattr(ac, "_dc_get", fake_get)
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    _fake_ak(monkeypatch)
+    with pytest.raises(ac.DataError, match=r"a_spot_dc.*东方财富数据中心.*" + err):
+        ac.fetch("a_spot_dc")
+
+
+def test_spot_snapshot_rejects_duplicate_backup_page(monkeypatch):
+    # finding 原场景：主源失败，备用源第 2 页重复第 1 页时 spot_snapshot 要报错，不能拿 2 行重复数据当全市场
+    def fake_get(params):
+        if params["pageSize"] == "1":
+            return {"pages": 9, "data": _dc_rows("2026-11-20", ["000001"])}
+        return {"pages": 2, "data": _dc_rows("2026-11-20", ["000001"])}
+
+    def fake_spot():
+        raise RuntimeError("Push2RateLimitError")
+
+    monkeypatch.setattr(ac, "_dc_get", fake_get)
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    _fake_ak(monkeypatch, stock_zh_a_spot_em=fake_spot)
+    with pytest.raises(ac.DataError, match=r"a_spot（stock_zh_a_spot_em）.*备用数据源也失败.*重复返回了股票 000001"):
+        ac.spot_snapshot()
+
+
 def test_fetch_live_datacenter_no_data_is_empty(monkeypatch):
     monkeypatch.setattr(ac, "_dc_get", lambda params: None)  # 东方财富没有数据时 result 为 null
     _fake_ak(monkeypatch)
