@@ -142,7 +142,7 @@ python -m ruff check .
 ```
 
 - `python -m pytest` 完全离线，基于演示数据运行。联网冒烟测试默认被取消选择（deselected）。
-- `python -m pytest -m online` 是可选的，需要联网，每个联网技能发一次真实请求（共 8 个）。东方财富经常对短时间内请求较多的 IP 限流（`Push2RateLimitError`），受影响的技能会以退出码 3 结束，stderr 提示「被数据源限流」，对应的测试失败。第一次限流通常约 5 分钟后解除，但限流期间重试会延长时间，有时达到 40 分钟以上。
+- `python -m pytest -m online` 是可选的，需要联网，每个联网技能发一次真实请求（共 8 个）。东方财富经常对短时间内请求较多的 IP 限流（`Push2RateLimitError`），大盘宽度、股息筛选、板块轮动和 A 股技术面会改用不经过 push2 的备用数据源（东方财富数据中心、同花顺、腾讯），并在报告的提示里说明口径变化；其他受影响的技能会以退出码 3 结束，stderr 提示「被数据源限流」，对应的测试失败。第一次限流通常约 5 分钟后解除，但限流期间重试会延长时间，有时达到 40 分钟以上。
 - 覆盖率低于 80% 时，带覆盖率的那次运行会失败（`pyproject.toml` 中的 `fail_under`）。
 - `shared/ashare_common.py` 是公共模块唯一的源文件。修改之后要运行 `python tools/sync_common.py`，把它复制到每个 `skills/*/scripts/`，并把这些副本一起提交。只要有一份副本不同，测试就会失败。
 

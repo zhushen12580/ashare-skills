@@ -142,7 +142,7 @@ python -m ruff check .
 ```
 
 - `python -m pytest` runs fully offline on the demo fixtures. The online smoke tests are deselected by default.
-- `python -m pytest -m online` is optional. It needs network access and makes one real request per networked skill (8 in total). Eastmoney often rate-limits an IP that sends many requests in a short time (`Push2RateLimitError`); the affected skills then exit with code 3, stderr says 「被数据源限流」 (rate-limited by the data source), and their tests fail. The first block usually lifts after about 5 minutes, but retrying while blocked extends it, sometimes to 40 minutes or more.
+- `python -m pytest -m online` is optional. It needs network access and makes one real request per networked skill (8 in total). Eastmoney often rate-limits an IP that sends many requests in a short time (`Push2RateLimitError`); market breadth, the dividend screener, sector rotation and A-share technical analysis then switch to a non-push2 backup source (Eastmoney datacenter, Tonghuashun, Tencent) and say so in the report's warnings; other affected skills exit with code 3, stderr says 「被数据源限流」 (rate-limited by the data source), and their tests fail. The first block usually lifts after about 5 minutes, but retrying while blocked extends it, sometimes to 40 minutes or more.
 - The coverage run fails if total coverage drops below 80% (`fail_under` in `pyproject.toml`).
 - `shared/ashare_common.py` is the only source of the common module. After editing it, run `python tools/sync_common.py` to copy it into every `skills/*/scripts/`, and commit the copies together with it. A test fails if any copy differs.
 
