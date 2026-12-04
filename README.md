@@ -1,8 +1,24 @@
 # ashare-skills
 
+**10 China A-share & Hong Kong stock analysis skills for Claude Code and Codex. Ask for today's market review in Chinese, get a report built from free data. No API key.**
+
 English | [简体中文](README.zh-CN.md)
 
-ashare-skills is a pack of 10 A-share / Hong Kong stock analysis skills for coding agents such as Claude Code and Codex. Each skill is a directory with a `SKILL.md` (when to use it, how to run it, how to read the result) and a Python script. The scripts pull free data through [AKShare](https://github.com/akfamily/akshare), so no API key or paid account is needed, and every run prints a Chinese Markdown report and saves the same report plus a structured JSON file. All numbers are computed by the scripts; the agent only picks the skill, builds the arguments and explains the output. A-share rules are built in: price limits, T+1, the 200-share minimum on the STAR Market, the Beijing Stock Exchange, and the northbound disclosure change of 2024-08-19.
+<p align="center">
+  <img src="docs/images/limit-up-review.png" width="720" alt="Limit-up review report: limit-up, broken-board and limit-down counts, seal rate, consecutive-board ladder and industry mix">
+</p>
+<p align="center"><sub>Actual output of the limit-up review skill, run in replay mode on the bundled synthetic demo data (no network needed).</sub></p>
+
+Each skill is a directory with a `SKILL.md` (when to use it, how to run it, how to read the result) and a Python script. The scripts pull free data through [AKShare](https://github.com/akfamily/akshare), so no API key or paid account is needed, and every run prints a Chinese Markdown report and saves the same report plus a structured JSON file. All numbers are computed by the scripts; the agent only picks the skill, builds the arguments and explains the output.
+
+## Features
+
+- **Free, no key.** All market data comes from free public sources through AKShare. The position sizer and the trade journal use only the Python standard library.
+- **The whole routine, not one endpoint.** Daily review (breadth, sectors, limit-ups, Stock Connect), stock checks (technicals, dividend screener, earnings calendar), valuation (ETF PE / PB percentile), risk (position sizer) and bookkeeping (trade journal).
+- **A-share rules built in.** Price limits, T+1, the 200-share minimum on the STAR Market, the Beijing Stock Exchange, Hong Kong board lots, and the northbound disclosure change of 2024-08-19 (undisclosed figures show as 「未披露」, never as 0).
+- **Numbers from scripts, not from the model.** Every `SKILL.md` documents how each figure is calculated, and every run saves a Markdown report plus a JSON file you can feed to your own code.
+- **One-command install.** Claude Code plugin marketplace or `npx skills add` (Codex and other agents too).
+- **Fails loudly, in Chinese.** Clear exit codes and Chinese error messages without tracebacks. When Eastmoney rate-limits you, four skills switch to a backup source and say so in the report.
 
 | Skill | What it does | Network |
 |---|---|---|
@@ -17,7 +33,7 @@ ashare-skills is a pack of 10 A-share / Hong Kong stock analysis skills for codi
 | `ashare-earnings-calendar` | Earnings calendar and earnings preannouncements | Yes |
 | `ashare-etf-valuation` | ETF valuation percentile (PE / PB history of the tracked index) | Yes |
 
-## Installation
+## Quick start
 
 Requires Python 3.10 or newer.
 
@@ -27,7 +43,25 @@ cd ashare-skills
 python -m pip install -r requirements.txt
 ```
 
-`requirements.txt` installs `akshare` and `pandas`. The position sizer and the trade journal need neither. Then connect the skills to your agent in one of three ways.
+`requirements.txt` installs `akshare` and `pandas`. The position sizer and the trade journal need neither.
+
+See a report right away, offline, on the bundled demo data (this produces the report in the screenshot above):
+
+```bash
+ASHARE_SKILLS_FIXTURES=tests/fixtures/demo python skills/ashare-limit-up-review/scripts/limit_up_review.py --date 20261120 --output-dir out
+```
+
+In PowerShell:
+
+```powershell
+$env:ASHARE_SKILLS_FIXTURES="tests/fixtures/demo"; python skills/ashare-limit-up-review/scripts/limit_up_review.py --date 20261120 --output-dir out; Remove-Item Env:ASHARE_SKILLS_FIXTURES
+```
+
+Drop `ASHARE_SKILLS_FIXTURES` and the `--date` to get live data for the latest trading day.
+
+## Installation
+
+Connect the skills to your agent in one of three ways.
 
 **Claude Code plugin marketplace.** Inside Claude Code, run:
 
@@ -95,6 +129,11 @@ unset ASHARE_SKILLS_FIXTURES
 
 Market breadth is a live snapshot with no history, so its report is dated the day you run it, even in replay mode.
 
+<details>
+<summary>Technical analysis report for 600519 (replay mode, synthetic demo data)</summary>
+<p align="center"><img src="docs/images/technical-analysis.png" width="640" alt="Technical analysis report: moving averages, MACD, RSI, Bollinger Bands, ATR stop reference and 52-week range"></p>
+</details>
+
 [`.env.example`](.env.example) documents this switch. It is the only environment variable; no API key is needed. The scripts do not read `.env` files, so set the variable in your shell as shown above.
 
 ### Offline skills
@@ -130,6 +169,20 @@ Without `--journal`, the journal is `trade_journal.csv` in the current directory
 | 4 | Missing dependency: run `pip install akshare pandas` |
 
 Errors are printed to stderr in Chinese, without a Python traceback.
+
+## How it works
+
+```text
+agent ── reads ──> skills/<name>/SKILL.md      when to use it, the command, how to read the output
+      ── runs ───> skills/<name>/scripts/*.py
+                     fetch() ──> AKShare (live)  or  CSV files in $ASHARE_SKILLS_FIXTURES (replay)
+                     compute ──> emit() ──> Markdown on stdout + <skill>[_<key>]_<date>.md / .json in --output-dir
+```
+
+- `shared/ashare_common.py` holds the shared plumbing. `fetch()` maps a logical data name to the AKShare function (trying alternative function names, since AKShare renames functions between versions), reads CSV files instead in replay mode, and tries each live request up to 3 times, but stops at once on a rate-limit error because retrying extends the block. `emit()` builds the report, adds the replay notice and the disclaimer, and writes the `.md` and `.json` files. `run()` turns errors into exit codes 2 / 3 / 4.
+- AKShare is imported only in live mode and pandas only when needed, so the two offline skills run on the standard library alone.
+- Each skill ships its own copy of `ashare_common.py`, so a single skill directory can be copied anywhere and still works. A test checks that every copy is byte-identical to `shared/ashare_common.py`.
+- "Today" is computed in UTC+8, and stdout is forced to UTF-8 so Chinese text survives pipes and redirects on Windows.
 
 ## Running the tests
 

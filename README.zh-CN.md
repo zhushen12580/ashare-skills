@@ -1,8 +1,24 @@
 # ashare-skills
 
+**给 Claude Code / Codex 用的 A 股、港股分析技能包，共 10 个技能。对 Agent 说一句「帮我做今天的收盘复盘」，就能拿到一份用免费数据算出来的中文报告，不需要任何 API key。**
+
 [English](README.md) | 简体中文
 
-ashare-skills 是一套给 Claude Code、Codex 等编码 Agent 使用的 A 股 / 港股分析技能包，共 10 个技能。每个技能是一个目录，内含 `SKILL.md`（何时用、怎么跑、怎么解读）和一个 Python 脚本。脚本通过 [AKShare](https://github.com/akfamily/akshare) 获取免费数据，不需要 API key 或付费账号。每次运行都会在 stdout 打印一份中文 Markdown 报告，并保存同样的报告和一份结构化 JSON。所有数字都由脚本算出，Agent 只负责选技能、拼参数和解读结果。A 股规则已经内置：涨跌停、T+1、科创板 200 股起买、北交所，以及 2024-08-19 起北向资金披露规则的调整。
+<p align="center">
+  <img src="docs/images/limit-up-review.png" width="720" alt="涨停复盘报告：涨停、炸板、跌停家数，封板率，连板梯队和行业分布">
+</p>
+<p align="center"><sub>涨停复盘技能的真实输出：回放模式，使用仓库自带的合成演示数据，不联网。</sub></p>
+
+每个技能是一个目录，内含 `SKILL.md`（何时用、怎么跑、怎么解读）和一个 Python 脚本。脚本通过 [AKShare](https://github.com/akfamily/akshare) 获取免费数据，不需要 API key 或付费账号。每次运行都会在 stdout 打印一份中文 Markdown 报告，并保存同样的报告和一份结构化 JSON。所有数字都由脚本算出，Agent 只负责选技能、拼参数和解读结果。
+
+## 特性
+
+- **免费，不用 key。** 行情数据全部通过 AKShare 从公开免费数据源获取。仓位计算和交易日志只用 Python 标准库。
+- **覆盖整条链路，而不是一个接口。** 每日复盘（大盘宽度、板块轮动、涨停复盘、沪深港通）、个股（技术面、股息筛选、财报日历）、估值（ETF 的 PE / PB 分位）、风控（仓位计算）和记账（交易日志）。
+- **按 A 股规则设计。** 涨跌停、T+1、科创板 200 股起买、北交所、港股每手股数，以及 2024-08-19 起北向资金披露规则的调整（没披露的数据显示「未披露」，绝不显示为 0）。
+- **数字由脚本算，不让大模型拍脑袋。** 每个 `SKILL.md` 都写明了每个数字的计算口径；每次运行都保存一份 Markdown 报告和一份 JSON，方便自己的程序继续加工。
+- **一条命令安装。** 支持 Claude Code 插件市场和 `npx skills add`，Codex 等 Agent 也能用。
+- **出错就明说，用中文说。** 退出码清晰，错误信息是中文，不打印堆栈。东方财富限流时，有 4 个技能会自动改用备用数据源，并在报告里写明。
 
 | 技能 | 作用 | 是否联网 |
 |---|---|---|
@@ -17,7 +33,7 @@ ashare-skills 是一套给 Claude Code、Codex 等编码 Agent 使用的 A 股 /
 | `ashare-earnings-calendar` | 财报日历与业绩预告 | 是 |
 | `ashare-etf-valuation` | ETF 估值分位（跟踪指数的 PE / PB 历史分位） | 是 |
 
-## 安装
+## 快速开始
 
 需要 Python 3.10 或更高版本。
 
@@ -27,7 +43,25 @@ cd ashare-skills
 python -m pip install -r requirements.txt
 ```
 
-`requirements.txt` 会安装 `akshare` 和 `pandas`。仓位计算和交易日志两个技能都不需要它们。然后用下面三种方式之一把技能接入 Agent。
+`requirements.txt` 会安装 `akshare` 和 `pandas`。仓位计算和交易日志两个技能都不需要它们。
+
+装好之后马上就能离线看一份报告（用的是自带演示数据，生成的就是上面截图里那份）：
+
+```bash
+ASHARE_SKILLS_FIXTURES=tests/fixtures/demo python skills/ashare-limit-up-review/scripts/limit_up_review.py --date 20261120 --output-dir out
+```
+
+PowerShell：
+
+```powershell
+$env:ASHARE_SKILLS_FIXTURES="tests/fixtures/demo"; python skills/ashare-limit-up-review/scripts/limit_up_review.py --date 20261120 --output-dir out; Remove-Item Env:ASHARE_SKILLS_FIXTURES
+```
+
+去掉 `ASHARE_SKILLS_FIXTURES` 和 `--date`，就会联网获取最近一个交易日的实时数据。
+
+## 安装
+
+用下面三种方式之一把技能接入 Agent。
 
 **Claude Code 插件市场。** 在 Claude Code 里运行：
 
@@ -95,6 +129,11 @@ unset ASHARE_SKILLS_FIXTURES
 
 大盘宽度是实时快照接口，没有历史数据，所以即使在回放模式下，报告日期也是运行当天。
 
+<details>
+<summary>600519 技术面报告（回放模式，合成演示数据）</summary>
+<p align="center"><img src="docs/images/technical-analysis.png" width="640" alt="技术面报告：均线、MACD、RSI、布林带、ATR 止损参考和 52 周高低点"></p>
+</details>
+
 [`.env.example`](.env.example) 里说明了这个开关。它是唯一的环境变量，不需要任何 API key。脚本不会读取 `.env` 文件，请像上面那样在 shell 里设置。
 
 ### 离线技能
@@ -130,6 +169,20 @@ python skills/ashare-trade-journal/scripts/trade_journal.py report --journal out
 | 4 | 缺少依赖：请运行 `pip install akshare pandas` |
 
 错误信息用中文写到 stderr，不打印 Python 堆栈。
+
+## 工作原理
+
+```text
+Agent ── 读取 ──> skills/<技能名>/SKILL.md     何时用、运行命令、怎么解读输出
+      ── 运行 ──> skills/<技能名>/scripts/*.py
+                    fetch() ──> AKShare（实时）  或  $ASHARE_SKILLS_FIXTURES 下的 CSV（回放）
+                    计算 ──> emit() ──> stdout 输出 Markdown，--output-dir 下写入 <技能名>[_<key>]_<日期>.md / .json
+```
+
+- 公共逻辑都在 `shared/ashare_common.py`。`fetch()` 把逻辑数据名映射到 AKShare 函数（AKShare 不同版本的函数名会变，所以会依次尝试几个候选名）；回放模式下改读 CSV；实时请求最多尝试 3 次，但遇到限流立即停止，因为限流期间重试只会延长封禁。`emit()` 拼装报告、加上回放提示和免责声明，并写出 `.md` 和 `.json`。`run()` 把各类错误映射成退出码 2 / 3 / 4。
+- akshare 只在实时模式下导入，pandas 只在需要时导入，所以两个离线技能只靠标准库就能运行。
+- 每个技能都自带一份 `ashare_common.py`，单独复制一个技能目录也能用。有测试检查每份副本都和 `shared/ashare_common.py` 逐字节相同。
+- 「今天」按 UTC+8 计算；stdout 强制使用 UTF-8，Windows 上用管道或重定向时中文也不会乱码。
 
 ## 运行测试与参与开发
 
