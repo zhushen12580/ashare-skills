@@ -461,7 +461,7 @@ def test_fetch_live_datacenter_partial_pages_fail(monkeypatch, page2):
     ({"pages": 2, "data": [{}]}, r"第 2 页有无效记录"),  # 空记录：没有代码
     ({"pages": 2, "data": _dc_rows("2026-11-19", ["000002"])}, r"第 2 页有无效记录"),  # 交易日对不上
     ({"pages": 2, "data": _dc_rows("2026-11-20", ["000001"])}, r"第 2 页重复返回了股票 000001"),  # 重复第 1 页
-    ({"pages": 2, "count": 3, "data": _dc_rows("2026-11-20", ["000002"])}, r"共 3 条记录，只拿到 2 条"),
+    ({"pages": 2, "count": 3, "data": _dc_rows("2026-11-20", ["000002"])}, r"分页信息前后不一致"),  # 总条数中途才出现
 ])
 def test_fetch_live_datacenter_invalid_pages_fail(monkeypatch, page2, err):
     # 每页都有数据，但有效且不重复的股票不足：同样不能当成全市场
@@ -491,6 +491,29 @@ def test_spot_snapshot_rejects_duplicate_backup_page(monkeypatch):
     monkeypatch.setattr(ac.time, "sleep", lambda s: None)
     _fake_ak(monkeypatch, stock_zh_a_spot_em=fake_spot)
     with pytest.raises(ac.DataError, match=r"a_spot（stock_zh_a_spot_em）.*备用数据源也失败.*重复返回了股票 000001"):
+        ac.spot_snapshot()
+
+
+@pytest.mark.parametrize("meta, err", [
+    # finding 原场景：第 1 页说 3 页 3 条，第 2 页缩成 2 页 2 条，不能不取第 3 页就返回
+    ([(3, 3), (2, 2), (3, 3)], r"分页信息前后不一致：第 1 页为共 3 页 3 条，第 2 页变成共 2 页 2 条"),
+    ([(2, 3), (2, 3)], r"分页不完整：共 3 条记录，只拿到 2 条"),
+])
+def test_spot_snapshot_rejects_inconsistent_backup_pagination(monkeypatch, meta, err):
+    def fake_get(params):
+        if params["pageSize"] == "1":
+            return {"pages": 9, "data": _dc_rows("2026-11-20", ["000001"])}
+        page = int(params["pageNumber"])
+        pages, count = meta[page - 1]
+        return {"pages": pages, "count": count, "data": _dc_rows("2026-11-20", [f"00000{page}"])}
+
+    def fake_spot():
+        raise RuntimeError("Push2RateLimitError")
+
+    monkeypatch.setattr(ac, "_dc_get", fake_get)
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    _fake_ak(monkeypatch, stock_zh_a_spot_em=fake_spot)
+    with pytest.raises(ac.DataError, match=r"a_spot（stock_zh_a_spot_em）.*备用数据源也失败.*" + err):
         ac.spot_snapshot()
 
 
