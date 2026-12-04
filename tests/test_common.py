@@ -498,6 +498,8 @@ def test_spot_snapshot_rejects_duplicate_backup_page(monkeypatch):
     # finding 原场景：第 1 页说 3 页 3 条，第 2 页缩成 2 页 2 条，不能不取第 3 页就返回
     ([(3, 3), (2, 2), (3, 3)], r"分页信息前后不一致：第 1 页为共 3 页 3 条，第 2 页变成共 2 页 2 条"),
     ([(2, 3), (2, 3)], r"分页不完整：共 3 条记录，只拿到 2 条"),
+    ([(0, None)], r"分页信息无效：第 1 页有数据，却返回共 0 页"),  # 不能只凭第 1 页就当成全市场
+    ([("2", None)], r"分页信息无效：第 1 页有数据，却返回共 '2' 页"),
 ])
 def test_spot_snapshot_rejects_inconsistent_backup_pagination(monkeypatch, meta, err):
     def fake_get(params):

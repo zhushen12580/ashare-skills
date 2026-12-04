@@ -255,6 +255,8 @@ def stock_value_all_em():
             raise DataError(f"东方财富数据中心分页不完整：共 {pages} 页，第 {page} 页没有返回数据")
         if page == 1:
             pages, count = res["pages"], res.get("count")
+            if type(pages) is not int or pages < 1:
+                raise DataError(f"东方财富数据中心分页信息无效：第 1 页有数据，却返回共 {pages!r} 页")
         elif (res["pages"], res.get("count")) != (pages, count):
             raise DataError(f"东方财富数据中心分页信息前后不一致：第 1 页为共 {pages} 页 {count} 条，"
                             f"第 {page} 页变成共 {res['pages']} 页 {res.get('count')} 条")
