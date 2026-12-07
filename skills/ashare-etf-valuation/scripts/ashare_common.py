@@ -311,7 +311,8 @@ def ths_fund_flow(board: str, symbol: str):
 
     frames, pages = [], 1
     while len(frames) < pages:
-        url = THS_FLOW_URL.format(board=board, period=THS_FLOW_PERIODS[symbol], page=len(frames) + 1)
+        k = len(frames) + 1
+        url = THS_FLOW_URL.format(board=board, period=THS_FLOW_PERIODS[symbol], page=k)
         # 同花顺偶尔对某一页返回没有行、也没有页数的空表（2026-12-07 实测：行业「10日排行」第 1 页约 20 秒后恢复，
         # akshare 读不到页数就报 AttributeError），稍等重取。ponytail: 固定等 5/10/15 秒，空得更久就按下面的规则处理
         for wait in (5, 10, 15, None):
@@ -319,8 +320,14 @@ def ths_fund_flow(board: str, symbol: str):
             if not table.empty or wait is None:
                 break
             time.sleep(wait)
-        if not frames and (m := re.search(r'class="page_info">\s*1/(\d+)\s*<', text)):
-            pages = int(m[1])
+        m = re.search(r'class="page_info">\s*(\d+)/(\d+)\s*<', text)
+        if k == 1 and m:
+            pages = int(m[2])
+        # 每个非空页的「当前页/总页数」都要与请求的页码和第 1 页的总页数一致：总页数在取数途中变了（板块增减），
+        # 按第 1 页的页数取完会悄悄漏掉板块。抛错后由 fetch 重取整份数据，仍不一致就退出 3
+        if not table.empty and (m or k > 1) and (m is None or (int(m[1]), int(m[2])) != (k, pages)):
+            raise DataError(f"同花顺分页不可靠：第 1 页显示共 {pages} 页，第 {k} 页显示"
+                            f"{f'第 {m[1]}/{m[2]} 页' if m else '没有页码'}，取数途中板块列表变了")
         frames.append(table)
     df = pd.concat([f for f in frames if not f.empty] or frames, ignore_index=True).rename(columns=THS_FLOW_COLUMNS)
     # 中间页一直是空表（实测概念「即时」第 6 页持续数分钟）时，缺的名次在「序号」里留下空档，由调用方提示；

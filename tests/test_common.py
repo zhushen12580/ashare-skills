@@ -611,6 +611,25 @@ def test_fetch_live_ths_unreliable_pages_fail(monkeypatch, pages):
         ac.fetch("ths_industry_flow", key="today", symbol="即时")
 
 
+@pytest.mark.parametrize(("info", "shown"), [("2/3", "第 2/3 页"), ("", "没有页码"), ("1/2", "第 1/2 页")])
+def test_fetch_live_ths_page_total_changed_fails(monkeypatch, info, shown):
+    # release finding：第 1 页显示 1/2、第 2 页显示 2/3（取数途中板块增加），旧代码只按第 1 页取 2 页，悄悄漏掉第 3 页
+    seen = []
+
+    def fake_get(url, referer):
+        k = int(url.split("/page/")[1].split("/")[0])
+        seen.append(k)
+        page = _ths_page([[k, f"行业{k}", 100, "1%", 3, 2, 1, 10, "龙头", "9%", 8]], 1, 2)
+        return page if k == 1 else page.replace(' class="page_info">1/2', f' class="page_info">{info}')
+
+    monkeypatch.setattr(ac, "_ths_get", fake_get)
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    _fake_ak(monkeypatch)
+    with pytest.raises(ac.DataError, match=f"同花顺分页不可靠：第 1 页显示共 2 页，第 2 页显示{shown}"):
+        ac.fetch("ths_industry_flow", key="today", symbol="即时")
+    assert seen == [1, 2] * 3  # 整份数据按 fetch 的规则重取 3 次
+
+
 def test_fetch_live_ths_transient_empty_page_refetched(monkeypatch):
     # finding 的另一种成因：第 1 页暂时是空表（没有页数），akshare 读 page_info 报 AttributeError；现在稍等重取
     rows = [[1, "行业1", 100, "1%", 3, 2, 1, 10, "龙头", "9%", 8]]
