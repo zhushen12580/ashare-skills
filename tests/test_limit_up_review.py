@@ -1,6 +1,6 @@
 import json
 import re
-from contextlib import nullcontext
+from contextlib import ExitStack
 from datetime import date
 
 import pandas as pd
@@ -94,9 +94,14 @@ def test_missing_name_kept_in_ladder(replay_copy, tmp_path, capsys):
 def test_missing_name_with_pandas3_string_inference():
     # pandas 3 默认推断 str 类型：Series.map 返回的 None 会被变回 NaN，拼接梯队名称时崩溃
     # pandas 2 用 future.infer_string 模拟；pandas 3 起这是默认行为，该选项已弃用（4.0 删除）
-    ctx = pd.option_context("future.infer_string", True) if int(pd.__version__.split(".")[0]) < 3 else nullcontext()
-    with ctx:
-        df = pd.DataFrame({"连板数": [2, 2], "名称": [None, "甲"], "所属行业": ["电子", "电子"]})
+    # pandas 2.0 没有该选项，2.1/2.2 开启后需要 pyarrow（不是本项目依赖），无法模拟时跳过
+    with ExitStack() as stack:
+        try:
+            if int(pd.__version__.split(".")[0]) < 3:
+                stack.enter_context(pd.option_context("future.infer_string", True))
+            df = pd.DataFrame({"连板数": [2, 2], "名称": [None, "甲"], "所属行业": ["电子", "电子"]})
+        except (pd.errors.OptionError, ImportError) as e:
+            pytest.skip(f"pandas {pd.__version__} 无法模拟 pandas 3 的 str 推断：{e}")
         assert lu.pool_stats(df)["ladder"] == [{"streak": 2, "count": 2, "names": [None, "甲"]}]
 
 

@@ -1,5 +1,5 @@
 -r requirements.txt
 pytest>=8
 pytest-cov
-# 锁定版本：ruff 新版本会扩充默认规则，未锁定时 `ruff check .` 的结果会随安装时间变化
+# Pinned: newer ruff releases add default rules, so an unpinned `ruff check .` result depends on install date
 ruff==0.12.12

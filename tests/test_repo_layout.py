@@ -111,3 +111,9 @@ def test_readmes():
     assert "README.zh-CN.md" in (ROOT / "README.md").read_text(encoding="utf-8") and "README.md" in zh
     for name in ("README.md", "README.zh-CN.md"):
         assert (ROOT / name).read_text(encoding="utf-8").splitlines()[-1] == "Built with Claude Code & Codex", name
+
+
+def test_requirements_ascii():
+    # 旧版 pip 按系统区域编码读取 requirements（中文 Windows 为 GBK），非 ASCII 字符会导致安装失败
+    for name in ("requirements.txt", "requirements-dev.txt"):
+        assert (ROOT / name).read_bytes().isascii(), name
