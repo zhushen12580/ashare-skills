@@ -147,6 +147,26 @@ def test_backup_source_ths_missing_page_warns(replay_copy, tmp_path, capsys):
     assert [w for w in warns if w.startswith("同花顺「")] == [gap] and f"> 提示：{gap}" in md
 
 
+def test_live_ths_first_page_without_page_info_exits_3(monkeypatch, tmp_path, capsys):
+    # review finding：东方财富失败后，同花顺第 1 页有数据却没有页码，旧代码当成只有 1 页，照常出排行、没有任何提示
+    calls = []
+
+    def down(**kw):
+        raise ConnectionError("push2 断开")
+
+    def ths(url, referer):
+        calls.append(url.split("/page/")[1].split("/")[0])
+        cols = ["序号", "行业", "涨跌幅", "净额(亿)"] if "board/" not in url else ["序号", "行业", "阶段涨跌幅", "净额(亿)"]
+        return pd.DataFrame([[1, "行业甲", "1.5%", 1.25]], columns=cols).to_html(index=False, classes="m-table")
+
+    monkeypatch.setitem(sys.modules, "akshare", types.SimpleNamespace(stock_sector_fund_flow_rank=down))
+    monkeypatch.setattr(ac, "_ths_get", ths)
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    assert sr.main(["--output-dir", str(tmp_path)]) == 3
+    assert "同花顺分页不可靠：第 1 页有数据但没有页码" in capsys.readouterr().err
+    assert calls == ["1"] * 3 and not list(tmp_path.iterdir())  # fetch 重取 3 次后放弃，不写报告
+
+
 def test_live_ths_symbols(monkeypatch, tmp_path):
     calls = []
 

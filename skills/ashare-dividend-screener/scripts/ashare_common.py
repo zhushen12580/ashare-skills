@@ -325,9 +325,12 @@ def ths_fund_flow(board: str, symbol: str):
         m = re.search(r'class="page_info">\s*(\d+)/(\d+)\s*<', text)
         if k == 1 and m:
             pages = int(m[2])
+        # 第 1 页有数据却没有页码时，无法确认后面还有没有页（行业约 2 页、概念约 8 页），不能把第 1 页当成全部板块
+        if not table.empty and k == 1 and m is None:
+            raise DataError("同花顺分页不可靠：第 1 页有数据但没有页码，无法确认排行是否完整")
         # 每个非空页的「当前页/总页数」都要与请求的页码和第 1 页的总页数一致，且总页数不小于当前页（1/0 无效）：
         # 总页数在取数途中变了（板块增减），按第 1 页的页数取完会悄悄漏掉板块。抛错后由 fetch 重取整份数据，仍不一致就退出 3
-        if not table.empty and (m or k > 1) and (m is None or (int(m[1]), int(m[2])) != (k, pages) or pages < k):
+        if not table.empty and (m is None or (int(m[1]), int(m[2])) != (k, pages) or pages < k):
             raise DataError(f"同花顺分页不可靠：第 1 页显示共 {pages} 页，第 {k} 页显示"
                             f"{f'第 {m[1]}/{m[2]} 页' if m else '没有页码'}，页码与请求不符、超出总页数或取数途中板块列表变了")
         frames.append(table)

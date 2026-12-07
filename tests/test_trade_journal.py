@@ -372,6 +372,19 @@ def test_malformed_csv_rejected(tmp_path, capsys, body, line):
     assert _add(j, *STORY[0]) == 2 and j.read_text(encoding="utf-8").endswith(body)
 
 
+@pytest.mark.parametrize(("note", "code"), [
+    ("x" * 131072, 0), ("x" * 131073, 2), ("=" + "x" * 131071, 2)],  # 第 3 个加单引号转义后是 131,073 个字符
+    ids=["at-limit", "over-limit", "over-limit-after-escape"])
+def test_add_note_must_be_readable(tmp_path, capsys, note, code):
+    # review finding：add 接受了超过 csv 读取上限（131,072 个字符）的备注，之后 report 读不回这份日志
+    j = tmp_path / "j.csv"
+    assert _add(j, *STORY[0], "--note", note) == code
+    if code:
+        assert not j.exists() and "备注过长" in capsys.readouterr().err
+    else:
+        assert _report(j, tmp_path / "out")["open_positions"]
+
+
 def test_csv_price_precision_kept(tmp_path, capsys):
     j = tmp_path / "cent.csv"
     j.write_text("date,code,side,price,qty,fee,note\n2026-11-02,000001,buy,1000,1000000000000,0,\n"

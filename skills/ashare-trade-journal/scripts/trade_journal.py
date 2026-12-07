@@ -251,6 +251,8 @@ def _append(path: Path, t: dict) -> None:
 def _add(args) -> int:
     t = _validate({"date": args.date or ac.today_cn(), "code": args.code, "side": args.side, "price": args.price,
                    "qty": args.qty, "fee": args.fee, "note": args.note})
+    limit = csv.field_size_limit()  # load 用的 csv 读取上限：写进去的备注必须读得回来
+    _check(len(_escape_note(t["note"])) <= limit, f"备注过长：写入日志后超过 {limit:,} 个字符，report 将无法读取")
     path = Path(args.journal)
     with _locked(path):
         replay([*(load(path) if path.exists() else []), t])  # 持仓为负时抛 UsageError，不写文件

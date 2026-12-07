@@ -1,8 +1,11 @@
+import io
 import shutil
 import subprocess
 import sys
 from datetime import timedelta
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,3 +31,17 @@ def test_sync_common_runs(tmp_path):
     assert r.returncode == 0
     src = (ROOT / "shared" / "ashare_common.py").read_bytes()
     assert all((tmp_path / "skills" / n / "scripts" / "ashare_common.py").read_bytes() == src for n in ("ashare-a", "ashare-b"))
+
+
+def test_coverage_report_only_counts_repo_sources(tmp_path, monkeypatch):
+    # review finding：--basetemp 设在仓库里时，test_sync_common_runs 的子进程（cwd 是临时副本）按相对路径
+    # 把副本的 shared/ 也当成源码，未执行的副本以 0% 计入，覆盖率闸门因此失败。报告只能统计仓库里的 skills/ 和 shared/
+    coverage = pytest.importorskip("coverage")
+    monkeypatch.chdir(ROOT)
+    data = coverage.CoverageData(basename=str(tmp_path / ".coverage"))
+    data.add_lines({str(ROOT / "shared" / "ashare_common.py"): [1], str(ROOT / "tools" / "sync_common.py"): [1]})
+    data.write()
+    cov = coverage.Coverage(data_file=str(tmp_path / ".coverage"), config_file=str(ROOT / "pyproject.toml"))
+    cov.load()
+    cov.report(file=(out := io.StringIO()))
+    assert "ashare_common" in out.getvalue() and "sync_common" not in out.getvalue()

@@ -8,6 +8,8 @@ addopts = "-m 'not online'"
 omit = ["*/scripts/ashare_common.py"]
 
 [tool.coverage.report]
+# 只统计仓库自己的源码：子进程按自己的 cwd 解析 --cov=shared，会把 basetemp 里的临时副本也算进来
+include = ["skills/*", "shared/*"]
 fail_under = 80
 exclude_also = ["if __name__ == .__main__.:"]
 
