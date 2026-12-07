@@ -12,11 +12,12 @@ NA = "数据暂不可用"
 def pool_stats(df) -> dict:
     streak = ac.to_num(df[ac.find_col(df, "连板数")])
     streak = streak.where((streak >= 1) & (streak % 1 == 0))  # inf、小数、0 等无效连板数按缺失处理
-    names = df[ac.find_col(df, "名称")].map(lambda n: n if isinstance(n, str) else None)  # 缺失名称 → JSON null
+    # 缺失名称 → JSON null；用列表而非 Series，pandas 3 的 str 列会把 None 变回 NaN
+    names = [n if isinstance(n, str) else None for n in df[ac.find_col(df, "名称")]]
     industries = df[ac.find_col(df, "所属行业")].dropna().value_counts()
     top = sorted(industries.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
     return {"limit_up": len(df), "max_streak": None if streak.isna().all() else int(streak.max()),
-            "ladder": [{"streak": int(s), "count": int((streak == s).sum()), "names": names[streak == s].tolist()}
+            "ladder": [{"streak": int(s), "count": int((streak == s).sum()), "names": [n for n, hit in zip(names, streak == s) if hit]}
                        for s in sorted(streak[streak >= 2].unique(), reverse=True)],
             "industries": [{"industry": k, "count": int(v)} for k, v in top],
             "multi_board": int((streak >= 2).sum()), "streak_missing": int(streak.isna().sum())}

@@ -2,6 +2,7 @@ import json
 import re
 from datetime import date
 
+import pandas as pd
 import pytest
 from conftest import DEMO, csv_rows, load_script, read_only_json
 
@@ -87,6 +88,13 @@ def test_missing_name_kept_in_ladder(replay_copy, tmp_path, capsys):
     assert lu.main(["--date", "20261120", "--output-dir", str(out)]) == 0
     assert read_only_json(out, PREFIX)["data"]["ladder"] == [{"streak": 2, "count": 2, "names": [None, "甲"]}]
     assert "| 2 板 | 2 | （名称缺失）、甲 |" in capsys.readouterr().out
+
+
+def test_missing_name_with_pandas3_string_inference():
+    # pandas 3 默认推断 str 类型：Series.map 返回的 None 会被变回 NaN，拼接梯队名称时崩溃
+    df = pd.DataFrame({"连板数": [2, 2], "名称": [None, "甲"], "所属行业": ["电子", "电子"]})
+    with pd.option_context("future.infer_string", True):
+        assert lu.pool_stats(df)["ladder"] == [{"streak": 2, "count": 2, "names": [None, "甲"]}]
 
 
 def test_invalid_streak_treated_as_missing(replay_copy, tmp_path):
