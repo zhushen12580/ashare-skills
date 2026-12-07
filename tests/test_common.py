@@ -523,3 +523,108 @@ def test_fetch_live_datacenter_no_data_is_empty(monkeypatch):
     monkeypatch.setattr(ac, "_dc_get", lambda params: None)  # 东方财富没有数据时 result 为 null
     _fake_ak(monkeypatch)
     assert ac.fetch("a_spot_dc").empty
+
+
+THS_NOW_COLS = ["序号", "行业", "行业指数", "涨跌幅", "流入资金(亿)", "流出资金(亿)", "净额(亿)", "公司家数", "领涨股",
+                "涨跌幅", "当前价(元)"]
+
+
+def _ths_page(rows, page, pages, cols=THS_NOW_COLS):
+    """同花顺资金流 ajax 页面的最小样本：一张 m-table 表格加「当前页/总页数」。"""
+    table = pd.DataFrame(rows, columns=cols).to_html(index=False, classes="m-table")
+    return f'{table}<span class="page_info">{page}/{pages}</span>'
+
+
+def test_ths_token_uses_current_server_time(monkeypatch, tmp_path):
+    # finding 根因：akshare 自带的 ths.js 把 TOKEN_SERVER_TIME 写死在 2019 年，同花顺开启校验时返回 401 验证页
+    js = tmp_path / "ths.js"
+    js.write_text("var TOKEN_SERVER_TIME = 1572845499.629;\nfunction v () { return 'tok' }\n", encoding="utf-8")
+    evaluated = []
+
+    class FakeRacer:
+        def eval(self, src):
+            evaluated.append(src)
+
+        def call(self, fn):
+            return f"{fn}-token"
+
+    monkeypatch.setitem(sys.modules, "py_mini_racer", types.SimpleNamespace(MiniRacer=FakeRacer))
+    monkeypatch.setitem(sys.modules, "akshare.datasets", types.SimpleNamespace(get_ths_js=lambda name: js))
+    monkeypatch.setattr(ac.time, "time", lambda: 1796609105.792)
+    assert ac._ths_token() == "v-token"
+    assert evaluated[0].startswith("var TOKEN_SERVER_TIME = 1796609105.792;") and "1572845499" not in evaluated[0]
+
+
+def test_fetch_live_ths_fund_flow(monkeypatch):
+    urls = []
+
+    def fake_get(url, referer):
+        urls.append((url, referer))
+        page = 1 if "/page/1/" in url else 2
+        return _ths_page([[page, f"行业{page}", 100, "1.5%" if page == 1 else "-2%", 3, 2, 1, 10, "龙头", "9%", 8]],
+                         page, 2)
+
+    monkeypatch.setattr(ac, "_ths_get", fake_get)
+    _fake_ak(monkeypatch)  # akshare 中没有这个函数，由本模块实现
+    df = ac.fetch("ths_industry_flow", key="today", symbol="即时")
+    assert list(df.columns) == ["序号", "行业", "行业指数", "行业-涨跌幅", "流入资金", "流出资金", "净额", "公司家数",
+                                "领涨股", "领涨股-涨跌幅", "当前价"]  # 与 akshare 的 stock_fund_flow_industry 一致
+    assert df["行业"].tolist() == ["行业1", "行业2"] and df["行业-涨跌幅"].tolist() == ["1.5%", "-2%"]
+    assert urls == [(f"http://data.10jqka.com.cn/funds/hyzjl/field/tradezdf/order/desc/page/{p}/ajax/1/free/1/",
+                     "http://data.10jqka.com.cn/funds/hyzjl/") for p in (1, 2)]
+
+
+def test_fetch_live_ths_rejected_is_data_error(monkeypatch):
+    # finding 原场景：同花顺返回 401 和反爬验证页（没有表格和页数），akshare 报 AttributeError；现在给出中文说明
+    calls = []
+
+    def fake_requests_get(url, headers, timeout):
+        calls.append(headers["hexin-v"])
+        return types.SimpleNamespace(status_code=401, text='<html><body><script src="chameleon.js"></script>')
+
+    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(get=fake_requests_get))
+    monkeypatch.setattr(ac, "_ths_token", lambda: "tok")
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    _fake_ak(monkeypatch)
+    with pytest.raises(ac.DataError, match=r"ths_concept_flow.*同花顺没有返回数据页（HTTP 401.*gnzjl/board/5/"):
+        ac.fetch("ths_concept_flow", key="5d", symbol="5日排行")
+    assert calls == ["tok"] * 3  # 每次请求都生成新令牌，失败按 fetch 的规则重试 3 次
+
+
+def _ths_pages(monkeypatch, pages):
+    """第 k 页返回 pages[k-1] 里的序号；空列表表示该页是没有行、也没有页数的空表（同花顺实际出现过）。"""
+    def fake_get(url, referer):
+        k = int(url.split("/page/")[1].split("/")[0])
+        rows = [[s, f"行业{s}", 100, "1%", 3, 2, 1, 10, "龙头", "9%", 8] for s in pages[k - 1]]
+        return _ths_page(rows, k, len(pages)) if rows else _ths_page(rows, k, len(pages)).split("<span")[0]
+
+    monkeypatch.setattr(ac, "_ths_get", fake_get)
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    _fake_ak(monkeypatch)
+
+
+@pytest.mark.parametrize("pages", [[[1, 2], [1, 2]], [[1, 2], [4, 3]], [[1, 2], []]])
+def test_fetch_live_ths_unreliable_pages_fail(monkeypatch, pages):
+    # 第 2 页重复、乱序或末页为空：分页不可靠，不能把重复或缺漏的板块交给轮动象限
+    _ths_pages(monkeypatch, pages)
+    with pytest.raises(ac.DataError, match=r"同花顺分页不可靠：共 2 页"):
+        ac.fetch("ths_industry_flow", key="today", symbol="即时")
+
+
+def test_fetch_live_ths_transient_empty_page_refetched(monkeypatch):
+    # finding 的另一种成因：第 1 页暂时是空表（没有页数），akshare 读 page_info 报 AttributeError；现在稍等重取
+    rows = [[1, "行业1", 100, "1%", 3, 2, 1, 10, "龙头", "9%", 8]]
+    replies = [_ths_page([], 1, 1).split("<span")[0], _ths_page([], 1, 1).split("<span")[0], _ths_page(rows, 1, 1)]
+    waits = []
+    monkeypatch.setattr(ac, "_ths_get", lambda url, referer: replies.pop(0))
+    monkeypatch.setattr(ac.time, "sleep", waits.append)
+    _fake_ak(monkeypatch)
+    assert ac.fetch("ths_industry_flow", key="10d", symbol="10日排行")["行业"].tolist() == ["行业1"]
+    assert waits == [5, 10] and not replies
+
+
+def test_fetch_live_ths_empty_middle_page_leaves_gap(monkeypatch):
+    # 实测概念「即时」第 6 页是空表：其余页照常返回，缺的名次留在序号空档里，由技能脚本写进提示
+    _ths_pages(monkeypatch, [[1, 2], [], [5]])
+    df = ac.fetch("ths_concept_flow", key="today", symbol="即时")
+    assert df["序号"].tolist() == ["1", "2", "5"]

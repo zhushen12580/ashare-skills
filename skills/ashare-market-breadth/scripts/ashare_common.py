@@ -217,7 +217,7 @@ ALIASES = {
     "earnings_forecast": ["stock_yjyg_em"], "index_pe": ["stock_index_pe_lg"], "index_pb": ["stock_index_pb_lg"],
     # 备用源：主源走东方财富 push2 行情服务器，按 IP 限流很严；备用源不经过 push2，口径不同，由 with_backup 启用
     "a_spot_dc": ["stock_value_all_em"], "a_hist_tx": ["stock_zh_a_hist_tx"],
-    "ths_industry_flow": ["stock_fund_flow_industry"], "ths_concept_flow": ["stock_fund_flow_concept"],
+    "ths_industry_flow": ["ths_fund_flow_industry"], "ths_concept_flow": ["ths_fund_flow_concept"],
 }
 DEFAULT_KWARGS = {"index_spot": {"symbol": "沪深重要指数"}, "report_schedule": {"symbol": "沪深A股"}}
 DC_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
@@ -276,7 +276,64 @@ def stock_value_all_em():
     return df
 
 
-_LOCAL = {"stock_value_all_em": stock_value_all_em}  # akshare 里没有、由本模块实现的数据函数
+THS_FLOW_URL = "http://data.10jqka.com.cn/funds/{board}/{period}field/tradezdf/order/desc/page/{page}/ajax/1/free/1/"
+THS_FLOW_PERIODS = {"即时": "", "5日排行": "board/5/", "10日排行": "board/10/"}
+THS_FLOW_COLUMNS = {"涨跌幅": "行业-涨跌幅", "涨跌幅.1": "领涨股-涨跌幅", "流入资金(亿)": "流入资金",  # 与 akshare 的列名一致
+                    "流出资金(亿)": "流出资金", "净额(亿)": "净额", "当前价(元)": "当前价"}
+
+
+def _ths_token() -> str:
+    """同花顺请求头 hexin-v。akshare 自带的 ths.js 把 TOKEN_SERVER_TIME 写死在 2019 年，同花顺开启校验时拒绝这种令牌
+    （HTTP 401 加反爬验证页，akshare 的 stock_fund_flow_industry 随后报 AttributeError）；浏览器里这个值是服务器当前时间。"""
+    import py_mini_racer
+    from akshare.datasets import get_ths_js
+
+    js = Path(get_ths_js("ths.js")).read_text(encoding="utf-8")
+    ctx = py_mini_racer.MiniRacer()
+    ctx.eval(re.sub(r"TOKEN_SERVER_TIME\s*=\s*[\d.]+", f"TOKEN_SERVER_TIME = {time.time():.3f}", js, count=1))
+    return ctx.call("v")
+
+
+def _ths_get(url: str, referer: str) -> str:
+    import requests
+
+    r = requests.get(url, headers={"hexin-v": _ths_token(), "Referer": referer, "X-Requested-With": "XMLHttpRequest",
+                                   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                                                 "(KHTML, like Gecko) Chrome/90.0.4430.85 Safari/537.36"}, timeout=15)
+    if r.status_code != 200 or "m-table" not in r.text:
+        raise DataError(f"同花顺没有返回数据页（HTTP {r.status_code}，通常是反爬验证拒绝了请求）：{url}")
+    return r.text
+
+
+def ths_fund_flow(board: str, symbol: str):
+    """同花顺板块资金流（board：hyzjl 行业、gnzjl 概念），列名与 akshare 的 stock_fund_flow_industry 相同。"""
+    import pandas as pd
+
+    frames, pages = [], 1
+    while len(frames) < pages:
+        url = THS_FLOW_URL.format(board=board, period=THS_FLOW_PERIODS[symbol], page=len(frames) + 1)
+        # 同花顺偶尔对某一页返回没有行、也没有页数的空表（2026-12-07 实测：行业「10日排行」第 1 页约 20 秒后恢复，
+        # akshare 读不到页数就报 AttributeError），稍等重取。ponytail: 固定等 5/10/15 秒，空得更久就按下面的规则处理
+        for wait in (5, 10, 15, None):
+            table = pd.read_html(io.StringIO(text := _ths_get(url, f"http://data.10jqka.com.cn/funds/{board}/")))[0]
+            if not table.empty or wait is None:
+                break
+            time.sleep(wait)
+        if not frames and (m := re.search(r'class="page_info">\s*1/(\d+)\s*<', text)):
+            pages = int(m[1])
+        frames.append(table)
+    df = pd.concat([f for f in frames if not f.empty] or frames, ignore_index=True).rename(columns=THS_FLOW_COLUMNS)
+    # 中间页一直是空表（实测概念「即时」第 6 页持续数分钟）时，缺的名次在「序号」里留下空档，由调用方提示；
+    # 末页为空、序号重复或乱序说明分页本身不可靠
+    seq = pd.to_numeric(df["序号"], errors="coerce")
+    if frames[-1].empty and pages > 1 or seq.isna().any() or not (seq.is_monotonic_increasing and seq.is_unique):
+        raise DataError(f"同花顺分页不可靠：共 {pages} 页，末页为空或序号重复、乱序")
+    return df
+
+
+_LOCAL = {"stock_value_all_em": stock_value_all_em,  # akshare 里没有、由本模块实现的数据函数
+          "ths_fund_flow_industry": lambda symbol: ths_fund_flow("hyzjl", symbol),
+          "ths_fund_flow_concept": lambda symbol: ths_fund_flow("gnzjl", symbol)}
 
 
 def with_backup(primary, backup, note: str):

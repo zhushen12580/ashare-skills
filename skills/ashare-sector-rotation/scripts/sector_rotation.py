@@ -49,19 +49,23 @@ def _em_tables(kind: str, sector_type: str) -> dict:
     return tables
 
 
-def _ths_tables(kind: str) -> dict:
-    """3 个周期都取自同花顺：两个数据源的板块名称不同，不能混用。净额本来就是亿元。"""
+def _ths_tables(kind: str) -> tuple[dict, list[str]]:
+    """3 个周期都取自同花顺：两个数据源的板块名称不同，不能混用。净额本来就是亿元。
+    同花顺偶尔有中间页返回空表，缺的名次是「序号」里的空档，写进提示。"""
     import pandas as pd
 
-    tables = {}
+    tables, warns = {}, []
     for slug, (symbol, chg) in THS_PERIODS.items():
         df = ac.fetch(f"ths_{kind}_flow", key=slug, symbol=symbol)
         if df.empty:
             raise ac.DataError(f"数据源返回空数据：ths_{kind}_flow（{symbol}）")
+        if (missing := int(ac.to_num(df[ac.find_col(df, "序号")]).max()) - len(df)) > 0:
+            warns.append(f"同花顺「{symbol}」资金流有 {missing} 个名次所在的页面没有返回数据，"
+                         f"相关排行和轮动象限只基于返回的 {len(df)} 个板块")
         tables[slug] = pd.DataFrame({"name": df[ac.find_col(df, "行业")],
                                      "change_pct": ac.to_num(df[ac.find_col(df, chg)].str.rstrip("%")),
                                      "net_flow_yi": ac.to_num(df[ac.find_col(df, "净额")])})
-    return tables
+    return tables, warns
 
 
 def _rank(t, by: str, n: int, ascending: bool = False) -> list[dict]:
@@ -106,7 +110,8 @@ def _main(argv: list[str] | None) -> int:
         raise ac.UsageError("--top 必须为正整数")
 
     label, sector_type = TYPES[args.type]
-    tables, note = ac.with_backup(lambda: _em_tables(args.type, sector_type), lambda: _ths_tables(args.type), THS_NOTE)
+    (tables, gaps), note = ac.with_backup(lambda: (_em_tables(args.type, sector_type), []),
+                                          lambda: _ths_tables(args.type), THS_NOTE)
     today, n, backup = tables["today"], args.top, note is not None
     flow_top = _rank(today, FLOWS[backup][0], n)
     data = {"type": args.type, "today_top": _rank(today, "change_pct", n),
@@ -114,7 +119,7 @@ def _main(argv: list[str] | None) -> int:
             "inflow_top": None if backup else flow_top, "net_flow_top": flow_top if backup else None,
             "quadrants": assign_quadrants(_changes(tables["5d"]), _changes(tables["10d"]))}
     ac.emit(SKILL, f"{label}板块轮动", _sections(data, n, backup), data, as_of=ac.today_cn(),
-            params=vars(args), output_dir=args.output_dir, key=args.type, warnings=[note] if note else [])
+            params=vars(args), output_dir=args.output_dir, key=args.type, warnings=([note] if note else []) + gaps)
     return 0
 
 

@@ -134,22 +134,37 @@ def test_backup_source_ths(replay_copy, tmp_path, capsys):
     assert "sector_flow_rank__industry-10d.csv" in note and sr.THS_NOTE in note
 
 
+def test_backup_source_ths_missing_page_warns(replay_copy, tmp_path, capsys):
+    # 同花顺中间页返回空表时序号有空档：照常出报告，但提示缺了几个名次，不能悄悄当成全部板块
+    replay_copy(drop=["sector_flow_rank__industry-10d.csv"], files={
+        "ths_industry_flow__today.csv": THS_TODAY,
+        "ths_industry_flow__5d.csv": THS_HEAD + "1,元件,63,1,2.30%,1,1,-7.26\n4,保险,5,1,0.36%,1,1,-0.97\n",
+        "ths_industry_flow__10d.csv": THS_HEAD + "1,元件,63,1,5.00%,1,1,1\n2,保险,5,1,-1.00%,1,1,1\n"})
+    assert sr.main(["--output-dir", str(tmp_path)]) == 0
+    md = capsys.readouterr().out
+    warns = read_only_json(tmp_path, PREFIX)["warnings"]
+    gap = "同花顺「5日排行」资金流有 2 个名次所在的页面没有返回数据，相关排行和轮动象限只基于返回的 2 个板块"
+    assert [w for w in warns if w.startswith("同花顺「")] == [gap] and f"> 提示：{gap}" in md
+
+
 def test_live_ths_symbols(monkeypatch, tmp_path):
     calls = []
 
     def down(**kw):
         raise ConnectionError("push2 断开")
 
-    def ths(symbol):
-        calls.append(symbol)
-        chg = {"行业-涨跌幅": [1.5]} if symbol == "即时" else {"阶段涨跌幅": ["2.00%" if symbol == "5日排行" else "3.00%"]}
-        return pd.DataFrame({"行业": ["概念甲"], **chg, "净额": [1.25]})
+    def ths(url, referer):  # 同花顺概念资金流的 ajax 页面，表头与真实页面相同
+        calls.append(url.split("/funds/")[1].split("field/")[0])
+        cols = ["序号", "行业", "涨跌幅", "净额(亿)"] if "board/" not in url else ["序号", "行业", "阶段涨跌幅", "净额(亿)"]
+        chg = "1.5%" if "board/" not in url else "2.00%" if "board/5/" in url else "3.00%"
+        table = pd.DataFrame([[1, "概念甲", chg, 1.25]], columns=cols).to_html(index=False, classes="m-table")
+        return f'{table}<span class="page_info">1/1</span>'
 
-    monkeypatch.setitem(sys.modules, "akshare", types.SimpleNamespace(stock_sector_fund_flow_rank=down,
-                                                                      stock_fund_flow_concept=ths))
+    monkeypatch.setitem(sys.modules, "akshare", types.SimpleNamespace(stock_sector_fund_flow_rank=down))
+    monkeypatch.setattr(ac, "_ths_get", ths)
     monkeypatch.setattr(ac.time, "sleep", lambda s: None)
     assert sr.main(["--type", "concept", "--output-dir", str(tmp_path)]) == 0
-    assert calls == ["即时", "5日排行", "10日排行"]
+    assert calls == ["gnzjl/", "gnzjl/board/5/", "gnzjl/board/10/"]
     d = read_only_json(tmp_path, "ashare-sector-rotation_concept_")["data"]
     assert d["today_top"] == [{"name": "概念甲", "change_pct": 1.5, "net_flow_yi": 1.25}]
     assert d["inflow_top"] is None and d["net_flow_top"] == d["today_top"]
