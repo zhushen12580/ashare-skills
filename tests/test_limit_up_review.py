@@ -1,5 +1,6 @@
 import json
 import re
+from contextlib import nullcontext
 from datetime import date
 
 import pandas as pd
@@ -92,8 +93,10 @@ def test_missing_name_kept_in_ladder(replay_copy, tmp_path, capsys):
 
 def test_missing_name_with_pandas3_string_inference():
     # pandas 3 默认推断 str 类型：Series.map 返回的 None 会被变回 NaN，拼接梯队名称时崩溃
-    df = pd.DataFrame({"连板数": [2, 2], "名称": [None, "甲"], "所属行业": ["电子", "电子"]})
-    with pd.option_context("future.infer_string", True):
+    # pandas 2 用 future.infer_string 模拟；pandas 3 起这是默认行为，该选项已弃用（4.0 删除）
+    ctx = pd.option_context("future.infer_string", True) if int(pd.__version__.split(".")[0]) < 3 else nullcontext()
+    with ctx:
+        df = pd.DataFrame({"连板数": [2, 2], "名称": [None, "甲"], "所属行业": ["电子", "电子"]})
         assert lu.pool_stats(df)["ladder"] == [{"streak": 2, "count": 2, "names": [None, "甲"]}]
 
 
