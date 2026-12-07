@@ -297,7 +297,9 @@ def _ths_token() -> str:
 def _ths_get(url: str, referer: str) -> str:
     import requests
 
-    r = requests.get(url, headers={"hexin-v": _ths_token(), "Referer": referer, "X-Requested-With": "XMLHttpRequest",
+    # 同花顺页面经 CDN 缓存（Cache-Control: max-age=60）：源站暂时返回的空表被缓存后，按原 URL 重取拿到的仍是这张空表
+    # （2026-12-07 11:35 行业「即时」第 1 页 30 秒内重取 3 次都是空表）。加时间戳参数直接取源站，同 jQuery 的 cache: false
+    r = requests.get(f"{url}?_={int(time.time() * 1000)}", headers={"hexin-v": _ths_token(), "Referer": referer, "X-Requested-With": "XMLHttpRequest",
                                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                                                  "(KHTML, like Gecko) Chrome/90.0.4430.85 Safari/537.36"}, timeout=15)
     if r.status_code != 200 or "m-table" not in r.text:
@@ -323,11 +325,11 @@ def ths_fund_flow(board: str, symbol: str):
         m = re.search(r'class="page_info">\s*(\d+)/(\d+)\s*<', text)
         if k == 1 and m:
             pages = int(m[2])
-        # 每个非空页的「当前页/总页数」都要与请求的页码和第 1 页的总页数一致：总页数在取数途中变了（板块增减），
-        # 按第 1 页的页数取完会悄悄漏掉板块。抛错后由 fetch 重取整份数据，仍不一致就退出 3
-        if not table.empty and (m or k > 1) and (m is None or (int(m[1]), int(m[2])) != (k, pages)):
+        # 每个非空页的「当前页/总页数」都要与请求的页码和第 1 页的总页数一致，且总页数不小于当前页（1/0 无效）：
+        # 总页数在取数途中变了（板块增减），按第 1 页的页数取完会悄悄漏掉板块。抛错后由 fetch 重取整份数据，仍不一致就退出 3
+        if not table.empty and (m or k > 1) and (m is None or (int(m[1]), int(m[2])) != (k, pages) or pages < k):
             raise DataError(f"同花顺分页不可靠：第 1 页显示共 {pages} 页，第 {k} 页显示"
-                            f"{f'第 {m[1]}/{m[2]} 页' if m else '没有页码'}，取数途中板块列表变了")
+                            f"{f'第 {m[1]}/{m[2]} 页' if m else '没有页码'}，页码与请求不符、超出总页数或取数途中板块列表变了")
         frames.append(table)
     df = pd.concat([f for f in frames if not f.empty] or frames, ignore_index=True).rename(columns=THS_FLOW_COLUMNS)
     # 中间页一直是空表（实测概念「即时」第 6 页持续数分钟）时，缺的名次在「序号」里留下空档，由调用方提示；

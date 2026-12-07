@@ -630,6 +630,42 @@ def test_fetch_live_ths_page_total_changed_fails(monkeypatch, info, shown):
     assert seen == [1, 2] * 3  # 整份数据按 fetch 的规则重取 3 次
 
 
+def test_fetch_live_ths_first_page_total_below_page_fails(monkeypatch):
+    # release finding：第 1 页有数据却显示 1/0，旧代码照常出排行；总页数小于当前页码说明分页信息无效
+    seen = []
+
+    def fake_get(url, referer):
+        seen.append(int(url.split("/page/")[1].split("/")[0]))
+        return _ths_page([[1, "行业1", 100, "1%", 3, 2, 1, 10, "龙头", "9%", 8]], 1, 0)
+
+    monkeypatch.setattr(ac, "_ths_get", fake_get)
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    _fake_ak(monkeypatch)
+    with pytest.raises(ac.DataError, match="同花顺分页不可靠：第 1 页显示共 0 页，第 1 页显示第 1/0 页"):
+        ac.fetch("ths_industry_flow", key="today", symbol="即时")
+    assert seen == [1] * 3
+
+
+def test_fetch_live_ths_cached_empty_page_bypassed(monkeypatch):
+    # release finding：同花顺页面经 CDN 缓存（Cache-Control: max-age=60），源站暂时返回的空表被缓存后，
+    # 30 秒内按原 URL 重取拿到的都是这张空表，板块轮动退出 3。重取必须绕过缓存
+    rows = [[1, "行业1", 100, "1%", 3, 2, 1, 10, "龙头", "9%", 8]]
+    origin = iter([_ths_page([], 1, 1).split("<span")[0]] + [_ths_page(rows, 1, 1)] * 9)
+    cache, clock = {}, [1796600000.0]
+
+    def fake_requests_get(url, headers, timeout):
+        cache.setdefault(url, next(origin))  # 按完整 URL（含查询串）缓存
+        return types.SimpleNamespace(status_code=200, text=cache[url])
+
+    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(get=fake_requests_get))
+    monkeypatch.setattr(ac, "_ths_token", lambda: "tok")
+    monkeypatch.setattr(ac.time, "time", lambda: clock[0])
+    monkeypatch.setattr(ac.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    _fake_ak(monkeypatch)
+    assert ac.fetch("ths_industry_flow", key="today", symbol="即时")["行业"].tolist() == ["行业1"]
+    assert len(cache) == 2  # 第 1 次是空表，等 5 秒后换了新的 URL 取到数据
+
+
 def test_fetch_live_ths_transient_empty_page_refetched(monkeypatch):
     # finding 的另一种成因：第 1 页暂时是空表（没有页数），akshare 读 page_info 报 AttributeError；现在稍等重取
     rows = [[1, "行业1", 100, "1%", 3, 2, 1, 10, "龙头", "9%", 8]]
